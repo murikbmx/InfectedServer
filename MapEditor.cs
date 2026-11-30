@@ -105,7 +105,7 @@ namespace INF
             {
                 Print("");
                 Print("Map Name = " + MapName);
-                Print("Password For Map Edit: see " + PasswordFile + " (admins from " + Admins.FilePath + " need none)");
+                Print("Password For Map Edit: see " + PasswordFile + " (admins with mapedit=\"true\" in " + Admins.FilePath + " need none)");
                 Print("For login : !mapedit [password]");
                 Print("For changing password & check edits go to " + BaseDir);
                 Print("For using commands : !commandname");
@@ -676,7 +676,7 @@ namespace INF
             bool passwordOk = !string.IsNullOrEmpty(_password)
                 && ((words[0] == "!mapedit" && words.Length > 1 && words[1] == _password) || words[0] == "!mapedit" + _password);
 
-            if (passwordOk || Admins.IsAdmin(player))
+            if (passwordOk || Admins.CanMapEdit(player))
             {
                 player.IPrintLnBold("^2You succesfully loged in");
                 player.SetField(LoginField, 1);

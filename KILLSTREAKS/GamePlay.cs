@@ -362,12 +362,92 @@ namespace InfectedServer
 
         public override EventEat OnSay2(Entity player, string name, string message)
         {
-            // "!gimme <slot> <streak>" removed: anyone could give themselves an AC130, and an
-            // arbitrary slot number (e.g. 99999) went straight into Entity.GetEntity -> crash.
+            // Old "!gimme <slot> <streak>": anyone could use it and a bad slot number crashed the
+            // server. Now: admins with gimme="true" in killstreaks.xml, player looked up by name.
+            if (message.StartsWith("!gimme", StringComparison.OrdinalIgnoreCase))
+            {
+                Gimme(player, message);
+                return EventEat.EatGame;
+            }
 
             if (message == "pos")
                 InfinityScript.Log.Info(player.Origin.ToString());
             return base.OnSay2(player, name, message);
+        }
+
+        /// <summary>"!gimme &lt;predator|ac130|strike&gt; [part of a player name]" (default: yourself).</summary>
+        private void Gimme(Entity admin, string message)
+        {
+            if (!Admins.CanGimme(admin))
+            {
+                admin.IPrintLnBold("^1No access to !gimme");
+                return;
+            }
+
+            string[] words = message.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            if (words.Length < 2)
+            {
+                admin.IPrintLnBold("Usage: !gimme <predator|ac130|strike> [player]");
+                return;
+            }
+
+            Entity target = admin;
+            if (words.Length > 2)
+            {
+                string part = string.Join(" ", words, 2, words.Length - 2);
+                target = null;
+                int found = 0;
+                foreach (Entity p in Players)
+                {
+                    if (p.IsPlayer && p.Name.IndexOf(part, StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        target = p;
+                        found++;
+                    }
+                }
+
+                if (found != 1)
+                {
+                    admin.IPrintLnBold(found == 0 ? "^1No player matches \"" + part + "\"" : "^1Several players match \"" + part + "\"");
+                    return;
+                }
+            }
+
+            if (!target.IsAlive || target.SessionTeam != "allies")
+            {
+                admin.IPrintLnBold("^1" + target.Name + " is not an alive survivor");
+                return;
+            }
+
+            switch (words[1].ToLowerInvariant())
+            {
+                case "predator":
+                case "predator_missile":
+                    GiveKillstreak(target, "predator_missile");
+                    break;
+                case "ac130":
+                    if (AC130_LEVEL == null)
+                    {
+                        admin.IPrintLnBold("^1AC130 is not available on this map");
+                        return;
+                    }
+                    GiveKillstreak(target, "ac130");
+                    break;
+                case "strike":
+                case "ac130strike":
+                    if (target.GetFieldOr("is_jugg", 0) != 1)
+                    {
+                        admin.IPrintLnBold("^1AC130 Strike is for juggernauts only");
+                        return;
+                    }
+                    ScriptEvents.Raise("give_ac130_strike", target);
+                    break;
+                default:
+                    admin.IPrintLnBold("^1Unknown streak. Use predator, ac130 or strike");
+                    return;
+            }
+
+            admin.IPrintLnBold("^2Given " + words[1] + " to " + target.Name);
         }
 
         private void GiveKillstreak(Entity self, string streak)

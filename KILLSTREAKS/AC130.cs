@@ -49,6 +49,13 @@ namespace InfectedServer.KILLSTREAKS
 			if (!player.IsValidPlayer())
 				return;
 
+			// Second guard (e.g. a streak given by !gimme): no invisible 9999-health player on the ground.
+			if (AC130_LEVEL == null)
+			{
+				player.IPrintLnBold("^1AC130 is not available on this map");
+				return;
+			}
+
 			Session session = new Session();
 
 			player.TeamPlayerCardSplash("used_ac130", "ac130");
@@ -298,7 +305,9 @@ namespace InfectedServer.KILLSTREAKS
 
 		public override void OnPlayerKilled(Entity player, Entity inflictor, Entity attacker, int damage, string mod, string weapon, Vector3 dir, string hitLoc)
 		{
-			if (Kills.RegisterKill(player, attacker, mod))
+			// No AC130 rig on this map: the player would stay on the ground, invisible with 9999
+			// health for the whole duration.
+			if (Kills.RegisterKill(player, attacker, mod) && AC130_LEVEL != null)
 				ScriptEvents.Raise("Incoming_ac130", attacker);
 		}
 

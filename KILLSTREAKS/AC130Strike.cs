@@ -43,6 +43,19 @@ namespace InfectedServer.KILLSTREAKS
                 InfinityScript.Log.Error("[INFECTED] AC130 Strike disabled: no weapon for \"" + StreakName + "\" in mp/killstreakTable.csv");
 
             PlayerConnected += OnPlayerConnected;
+
+            // From !gimme (GamePlay already checked admin rights and the juggernaut skin).
+            ScriptEvents.On("give_ac130_strike", a =>
+            {
+                Entity player = (Entity)a[0];
+                if (!player.IsPlayer || !player.IsAlive || player.GetFieldOr("is_jugg", 0) != 1)
+                    return;
+                if (player.GetFieldOr(ReadyField, 0) == 1 || player.GetFieldOr(ActiveField, 0) == 1)
+                    return;
+
+                player.SetField(GivenField, 1);
+                GiveStreak(player, player.GetFieldOr(KillsField, 0));
+            });
         }
 
         private void OnPlayerConnected(Entity player)
