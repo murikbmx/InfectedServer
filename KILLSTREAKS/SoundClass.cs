@@ -1,14 +1,14 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using InfinityScript;
+﻿using InfinityScript;
+using static InfinityScript.GSCFunctions;
 using static InfectedServer.LevelClass.INFO;
 
 namespace InfectedServer
 {
     public static class SoundClass
     {
+        private static string TeamVoicePrefix(Entity self) =>
+            GetTeamVoicePrefix(GetMapCustom(self.SessionTeam == "allies" ? "allieschar" : "axischar"));
+
         /// <summary>
         /// Play leader dialog for player
         /// </summary>
@@ -19,18 +19,8 @@ namespace InfectedServer
             if (self == null || !self.IsPlayer)
                 return;
 
-            if (self.GetField<string>("SessionTeam") == "allies")
-                self.Call("PlayLocalSound", GetTeamVoicePrefix(Function.Call<string>("GetMapCustom", "allieschar")) + "1mc_" + sound);
-            else
-                self.Call("PlayLocalSound", GetTeamVoicePrefix(Function.Call<string>("GetMapCustom", "axischar")) + "1mc_" + sound);
+            self.PlayLocalSound(TeamVoicePrefix(self) + "1mc_" + sound);
         }
-        /*public static void PlayLeaderDialogAC130(Entity self, string sound)
-        {
-            if (self.GetField<string>("SessionTeam") == "allies")
-                self.Call("PlayLocalSound", GetTeamVoicePrefix(Function.Call<string>("GetMapCustom", "allieschar")) + sound);
-            else
-                self.Call("PlayLocalSound", GetTeamVoicePrefix(Function.Call<string>("GetMapCustom", "axischar")) + sound);
-        }*/
 
         /// <summary>
         /// Play leader dialog for all players
@@ -40,15 +30,15 @@ namespace InfectedServer
         /// <param name="soundEnemy">Enemy sound</param>
         public static void PlayLeaderDialogForPlayers(Entity self, string soundFriendly, string soundEnemy)
         {
-            for (int i = 0; i < 18; i++)
+            foreach (Entity player in BaseScript.Players)
             {
-                if (!Entity.GetEntity(i).IsPlayer)
+                if (!player.IsPlayer)
                     continue;
 
-                if (Entity.GetEntity(i).GetField<string>("SessionTeam") == self.GetField<string>("SessionTeam") && self.GetField<string>("SessionTeam") == "allies")
-                    Entity.GetEntity(i).Call("PlayLocalSound", GetTeamVoicePrefix(Function.Call<string>("GetMapCustom", "allieschar")) + "1mc_" + soundFriendly);
+                if (player.SessionTeam == self.SessionTeam && self.SessionTeam == "allies")
+                    player.PlayLocalSound(GetTeamVoicePrefix(GetMapCustom("allieschar")) + "1mc_" + soundFriendly);
                 else
-                    Entity.GetEntity(i).Call("PlayLocalSound", GetTeamVoicePrefix(Function.Call<string>("GetMapCustom", "axischar")) + "1mc_" + soundEnemy);
+                    player.PlayLocalSound(GetTeamVoicePrefix(GetMapCustom("axischar")) + "1mc_" + soundEnemy);
             }
         }
 
@@ -57,12 +47,9 @@ namespace InfectedServer
         /// </summary>
         /// <param name="self">Player</param>
         /// <param name="sound">Sound</param>
-        public static void PlayRadio(Entity self, String sound)
+        public static void PlayRadio(Entity self, string sound)
         {
-            if (self.GetField<string>("SessionTeam") == "allies")
-                self.Call("PlayLocalSound", GetTeamVoicePrefix(Function.Call<string>("GetMapCustom", "allieschar")) + sound);
-            else
-                self.Call("PlayLocalSound", GetTeamVoicePrefix(Function.Call<string>("GetMapCustom", "axischar")) + sound);
+            self.PlayLocalSound(TeamVoicePrefix(self) + sound);
         }
     }
 }

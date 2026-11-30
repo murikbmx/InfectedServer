@@ -1,30 +1,17 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Text;
 using InfinityScript;
 
+using static InfinityScript.GSCFunctions;
 using static InfectedServer.LevelClass.INFO;
 
 namespace InfectedServer
 {
     public static class LevelClass
     {
-        /// <summary>
-        /// Initializate main mapping for Function.Call thx Slvr99 for IS 1.5
-        /// </summary>
-        public static void InitializateMapping()
-        {
-            // The vehicle function mappings (SetHoverParams, SetYawSpeed, SetVehGoalPos, ...)
-            // were removed: nothing in this mod uses them, SetTurningAbility and SetYawSpeed were
-            // mapped to the same id, and re-adding them on every prematch_done could throw a
-            // duplicate-key exception and abort InitializateLevel.
-        }
-
         public static void InitializateLevel()
         {
-            InitializateMapping();
-
             HELI_START_NODES.Clear();
             HELI_LOOP_NODES.Clear();
             MinimapOrigins.Clear();
@@ -34,9 +21,18 @@ namespace InfectedServer
 
             for (int id = 0; id < 2048; id++)
             {
-                // One engine call per entity instead of six.
                 Entity ent = Entity.GetEntity(id);
-                string targetname = ent.GetField<string>("targetname");
+                string targetname;
+
+                try
+                {
+                    targetname = ent.TargetName;
+                }
+                catch (Exception)
+                {
+                    // Free entity slot without fields.
+                    continue;
+                }
 
                 switch (targetname)
                 {
@@ -64,7 +60,7 @@ namespace InfectedServer
             // Was an unconditional call: on a map without the AC130 model this threw, and the
             // rest of prematch_done (spawning the predator UAV) never ran.
             if (AC130_MODEL_LEVEL != null)
-                AC130_MODEL_LEVEL.Call("SHOW");
+                AC130_MODEL_LEVEL.Show();
         }
 
 
@@ -98,14 +94,16 @@ namespace InfectedServer
             {
                 try
                 {
-                    Entity ent = Function.Call<Entity>("GetEnt", "airstrikeheight", "targetname");
+                    Entity ent = GetEnt("airstrikeheight", "targetname");
                     return ent != null ? ent.Origin.Z : 0;
                 }
-                catch
+                catch (Exception e)
                 {
+                    InfinityScript.Log.Info("[INFECTED] No airstrikeheight on this map: " + e.Message);
                     return 0;
                 }
             }
+
             public static float GET_Z_ORIGIN()
             {
                 if (VEHICLES.Count == 0)
@@ -135,12 +133,10 @@ namespace InfectedServer
 
             public static Vector3 FindBoxCenter(Vector3 mins, Vector3 maxs)
             {
-                Vector3 center = new Vector3(0, 0, 0);
-                center = maxs - mins;
+                Vector3 center = maxs - mins;
                 center = new Vector3(center.X / 2, center.Y / 2, center.Z / 2) + mins;
                 return center;
             }
-
 
             public static string GetCrateIcon(string streakName)
             {
@@ -154,39 +150,32 @@ namespace InfectedServer
                         return GetKillstreakCrateIcon(streakName);
                 }
             }
-            public static string GetKillstreakWeapon(string streakName)
-            { return Function.Call<string>("TableLookup", "mp/killstreakTable.csv", 1, streakName, 12); }
 
-            public static string GetKillstreakCrateIcon(string streakName)
-            { return Function.Call<string>("TableLookup", "mp/killstreakTable.csv", 1, streakName, 15); }
+            private const string KillstreakTable = "mp/killstreakTable.csv";
 
-            public static string GetKillstreakEarnSound(string streakName)
-            { return Function.Call<string>("TableLookup", "mp/killstreakTable.csv", 1, streakName, 8); }
+            public static string GetKillstreakWeapon(string streakName) => TableLookup(KillstreakTable, 1, streakName, 12);
 
+            public static string GetKillstreakCrateIcon(string streakName) => TableLookup(KillstreakTable, 1, streakName, 15);
 
-            public static string GetKillstreakFriendlySound(string streakName)
-            { return System.Text.RegularExpressions.Regex.Replace(GetKillstreakEarnSound(streakName), "achieve", "use"); }
+            public static string GetKillstreakEarnSound(string streakName) => TableLookup(KillstreakTable, 1, streakName, 8);
 
-            public static string GetKillstreakSound(string streakName)
-            { return Function.Call<string>("TableLookup", "mp/killstreakTable.csv", 1, streakName, 7); }
+            public static string GetKillstreakFriendlySound(string streakName) =>
+                System.Text.RegularExpressions.Regex.Replace(GetKillstreakEarnSound(streakName), "achieve", "use");
 
-            public static int GetKillstreakIndex(String streakName)
-            { return Function.Call<int>("TableLookupRowNum", "mp/killstreakTable.csv", 1, streakName) - 1; }
+            public static string GetKillstreakSound(string streakName) => TableLookup(KillstreakTable, 1, streakName, 7);
 
-            public static string GetKillstreakEnemySound(String streakName)
-            { return System.Text.RegularExpressions.Regex.Replace(GetKillstreakEarnSound(streakName), "achieve", "enemy"); }
+            public static int GetKillstreakIndex(string streakName) => TableLookupRowNum(KillstreakTable, 1, streakName) - 1;
 
-            public static string GetKillstreakDpadIcon(String streakName)
-            { return Function.Call<string>("TableLookup", "mp/killstreakTable.csv", 1, streakName, 16); }
+            public static string GetKillstreakEnemySound(string streakName) =>
+                System.Text.RegularExpressions.Regex.Replace(GetKillstreakEarnSound(streakName), "achieve", "enemy");
 
-            public static string GetTeamVoicePrefix(String teamRef)
-            { return Function.Call<string>("TableLookup", "mp/factionTable.csv", 0, teamRef, 7); }
+            public static string GetKillstreakDpadIcon(string streakName) => TableLookup(KillstreakTable, 1, streakName, 16);
 
-            public static void SetUsingRemote(Entity self)
-            { self.Notify("using_remote"); }
+            public static string GetTeamVoicePrefix(string teamRef) => TableLookup("mp/factionTable.csv", 0, teamRef, 7);
 
-            public static void StopUsingRemote(Entity self)
-            { self.Notify("stopped_using_remote"); }
+            public static void SetUsingRemote(Entity self) => self.Notify("using_remote");
+
+            public static void StopUsingRemote(Entity self) => self.Notify("stopped_using_remote");
         }
     }
 }

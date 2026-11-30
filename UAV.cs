@@ -1,8 +1,6 @@
-﻿using System;
+﻿using System.Linq;
 using InfinityScript;
-using System.IO;
-using System.Collections.Generic;
-using System.Linq;
+using static InfinityScript.GSCFunctions;
 
 namespace InfectedServer
 {
@@ -10,67 +8,25 @@ namespace InfectedServer
     {
         public LastUAV()
         {
-            PlayerConnected += OnPlayerConnected;
-        }
-        private void OnPlayerConnected(Entity player)
-        {
-            //player.SpawnedPlayer += () => OnPlayerSpawned(player);
-            // Without this the timer of a previous player in the same slot keeps running once
-            // the slot is taken again (IsPlayer is true for the new player) - they pile up.
-            int conn = player.NewConnection("LastUAV");
-
-            AfterDelay(1000, () =>
+            // One timer for the whole server instead of one per connected player (every player's
+            // timer did exactly the same thing, and the timers of players who left kept running).
+            OnInterval(2000, () =>
             {
-                OnInterval(2000, () =>
-                {
-                    if (!player.IsSameConnection("LastUAV", conn))
-                        return false;
+                int allies = Players.Count(p => p.IsPlayer && p.SessionTeam == "allies");
+                int axis = Players.Count(p => p.IsPlayer && p.SessionTeam == "axis");
 
-                    if (Players.Where(self => self.GetField<string>("sessionteam") == "allies").Count() <= 2 && Players.Where(self => self.GetField<string>("sessionteam") == "axis").Count() > 1)
-                    {
-                        if (player.GetField<string>("sessionteam") == "allies")
-                        {
-                            //player.SetPerk("specialty_radararrow", true, false);
-                            Function.Call("SetTeamRadar", "axis", true);
-                        }
-                    }
-                    if (Players.Where(self => self.GetField<string>("sessionteam") == "allies").Count() > 2 && Players.Where(self => self.GetField<string>("sessionteam") == "axis").Count() > 1)
-                    {
-                        if (player.GetField<string>("sessionteam") == "allies")
-                        {
-                            //player.Call("UnSetPerk", "specialty_radararrow");
-                            Function.Call("SetTeamRadar", "axis", false);
-                        }
-                    }
-                    return true;
-                });
+                if (axis > 1)
+                {
+                    // The old per-player check only ran for allies players, so radar is only
+                    // turned on while at least one survivor is left.
+                    if (allies >= 1 && allies <= 2)
+                        SetTeamRadar("axis", true);
+                    else if (allies > 2)
+                        SetTeamRadar("axis", false);
+                }
+
+                return true;
             });
         }
-        /*private void OnPlayerSpawned(Entity player)
-        {
-            AfterDelay(10000, () =>
-            {
-                OnInterval(5000, () =>
-                {
-                    if (Players.Where(self => self.GetField<string>("sessionteam") == "allies").Count() <= 2 && Players.Where(self => self.GetField<string>("sessionteam") == "axis").Count() > 1)
-                    {
-                        if (player.GetField<string>("sessionteam") == "allies")
-                        {
-                            //player.SetPerk("specialty_radararrow", true, false);
-                            Function.Call("SetTeamRadar", "axis", true);
-                        }
-                    }
-                    if (Players.Where(self => self.GetField<string>("sessionteam") == "allies").Count() > 2 && Players.Where(self => self.GetField<string>("sessionteam") == "axis").Count() > 1)
-                    {
-                        if (player.GetField<string>("sessionteam") == "allies")
-                        {
-                            //player.Call("UnSetPerk", "specialty_radararrow");
-                            Function.Call("SetTeamRadar", "axis", false);
-                        }
-                    }
-                    return player.IsPlayer;
-                });
-            });
-        }*/
     }
 }

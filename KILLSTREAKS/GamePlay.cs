@@ -1,77 +1,59 @@
 ﻿using System;
-using System.Collections.Generic;
-using System.Linq;
 using InfinityScript;
-using System.Text;
 
+using static InfinityScript.GSCFunctions;
 using static InfectedServer.LevelClass.INFO;
-using static InfectedServer.HUDClass;
 using static InfectedServer.LevelClass;
-//using static InfectedServer.WeaponClass;
 using static InfectedServer.SoundClass;
-//using static InfectedServer.InitializateClass;
-//using static InfectedServer.DebugClass;
-using static InfectedServer.Static; 
 
 namespace InfectedServer
 {
     public class GamePlay : BaseScript
     {
-        /*public static readonly Dictionary<string, int> STREAK = new Dictionary<string, int>()
-        {
-            ["helicopter"] = 1000,
-            ["airdrop_assault"] = 500,
-            ["deployable_vest"] = 900,
-            ["airdrop_juggernaut"] = 1800,
-            ["predator_missile"] = 15,
-            ["ac130"] = 44,
-        };*/
-
         public GamePlay()
         {
-            //new InitializateClass();
-
             START_GAME();
 
-            //OnNotify("debgug_give_killstreak", (self, streak) => GiveKillstreak(self.As<Entity>(), streak.As<string>()));
-            OnNotify("predator_missile", (player) => AfterDelay(250, () =>
+            ScriptEvents.On("predator_missile", a => AfterDelay(250, () =>
             {
-                if (player.As<Entity>().IsPlayer)
-                    StartPredator(player.As<Entity>());
+                Entity player = (Entity)a[0];
+                if (player.IsPlayer)
+                    StartPredator(player);
             }));
-            OnNotify("Incoming_ac130", (player) => AfterDelay(250, () =>
+            ScriptEvents.On("Incoming_ac130", a => AfterDelay(250, () =>
             {
-                if (player.As<Entity>().IsPlayer)
-                    StartAC130(player.As<Entity>());
+                Entity player = (Entity)a[0];
+                if (player.IsPlayer)
+                    StartAC130(player);
             }));
 
-            OnNotify("XpEventPopup", (self, message, hudColor, glowAlpha) =>
-            XpEventPopup(self.As<Entity>(), message.As<string>(), hudColor.As<Vector3>(), glowAlpha.As<float>()));
+            ScriptEvents.On("XpEventPopup", a =>
+                XpEventPopup((Entity)a[0], (string)a[1], (Vector3)a[2], Convert.ToSingle(a[3])));
 
-            OnNotify("ShowStreakHUD", (self, streakname, streakicon, pointstreak, earnSound, killstreakSound) =>
-                ShowStreakHUD(self.As<Entity>(),
-                streakname.As<string>(),
-                streakicon.As<string>(),
-                pointstreak.As<string>(),
-                earnSound.As<string>(),
-                killstreakSound.As<string>()));
+            ScriptEvents.On("ShowStreakHUD", a =>
+                ShowStreakHUD((Entity)a[0],
+                (string)a[1],
+                (string)a[2],
+                (string)a[3],
+                (string)a[4],
+                (string)a[5]));
 
             // AlliesSpawned runs on every spawn (see OnPlayerConnected); running it on connect too
             // handed weapons/models to a client that hasn't spawned yet.
             PlayerConnected += OnPlayerConnected;
         }
 
-
         private void StartPredator(Entity player)
         {
             GiveKillstreak(player, "predator_missile");
         }
+
         private void StartAC130(Entity player)
         {
             GiveKillstreak(player, "ac130");
         }
 
-        private bool MayDropWeapon(String weapon)
+        private bool MayDropWeapon(string weapon)
         {
             if (weapon == "none")
                 return false;
@@ -82,7 +64,7 @@ namespace InfectedServer
             if (weapon.Contains("killstreak"))
                 return false;
 
-            if (Function.Call<string>("WeaponInventoryType", weapon) != "primary")
+            if (WeaponInventoryType(weapon) != "primary")
                 return false;
 
             return true;
@@ -90,60 +72,49 @@ namespace InfectedServer
 
         private void OnPlayerConnected(Entity player)
         {
-            // Handlers from a previous player in this slot stay registered (old IS entity cache);
-            // without this guard they all fire again: N reconnects = N AC130s per weapon switch.
-            int conn = player.NewConnection("GamePlay");
-
-            player.SpawnedPlayer += () =>
+            // Subscriptions on the player are removed on "disconnect", so handlers of a previous
+            // player in this slot don't fire again (was: N reconnects = N AC130s per weapon switch).
+            player.OnNotify("spawned_player", p =>
             {
-                if (!player.IsSameConnection("GamePlay", conn))
-                    return;
-
                 AlliesSpawned(player);
                 AxisSpawned(player);
-            };
+            });
             player.SetClientDvar("r_fog", "0");
             player.SetClientDvar("g_TeamName_Allies", "^2Survivors");
             player.SetClientDvar("g_TeamName_Axis", "^1Infected");
             player.SetField("lastDroppableWeapon", string.Empty);
 
-
-            player.OnNotify("weapon_change", (_p, _weapon) =>
+            player.OnNotify("weapon_change", p =>
             {
-                if (!player.IsSameConnection("GamePlay", conn))
-                    return;
-
-                String weaponName = _weapon.As<String>();
+                string weaponName = (string)p[0];
 
                 if (MayDropWeapon(weaponName))
                     player.SetField("lastDroppableWeapon", new Parameter(weaponName));
 
-                
                 if (weaponName == GetKillstreakWeapon("ac130"))
                 {
-                    Notify("ac130", player, player.Origin);
+                    ScriptEvents.Raise("ac130", player, player.Origin);
                     AfterDelay(500, () =>
                     {
                         if (!player.IsPlayer)
                             return;
 
-                        player.Call("SetPlayerData", "killstreaksState", "hasStreak", 0, false);
-                        player.Call("SetPlayerData", "killstreaksState", "icons", 0, GetKillstreakIndex("ac130"));
+                        player.SetPlayerData("killstreaksState", "hasStreak", 0, false);
+                        player.SetPlayerData("killstreaksState", "icons", 0, GetKillstreakIndex("ac130"));
                         player.TakeWeapon(GetKillstreakWeapon("ac130"));
-                    });//predator_missile
+                    });
                 }
 
                 if (weaponName == GetKillstreakWeapon("predator_missile"))
                 {
-                    //Notify("remote_mortar", player, player.Origin);
                     AfterDelay(500, () =>
                     {
                         if (!player.IsPlayer)
                             return;
 
-                        Notify("remote_mortar", player);
-                        player.Call("SetPlayerData", "killstreaksState", "hasStreak", 0, false);
-                        player.Call("SetPlayerData", "killstreaksState", "icons", 0, GetKillstreakIndex("predator_missile"));
+                        ScriptEvents.Raise("remote_mortar", player);
+                        player.SetPlayerData("killstreaksState", "hasStreak", 0, false);
+                        player.SetPlayerData("killstreaksState", "icons", 0, GetKillstreakIndex("predator_missile"));
                     });
                 }
             });
@@ -155,18 +126,18 @@ namespace InfectedServer
 
                 player.CreateXpEventPopup();
                 player.CreateStreakHUD();
-
             });
-
         }
+
         private void AlliesSpawned(Entity player)
         {
             if (!player.IsPlayer)
                 return;
 
-            if (player.GetField<string>("sessionteam") == "allies")
+            if (player.SessionTeam == "allies")
             {
-                if (Call<string>("getdvar", "mapname").Equals("mp_alpha") || (Call<string>("getdvar", "mapname").Equals("mp_bootleg") || (Call<string>("getdvar", "mapname").Equals("mp_bravo") || (Call<string>("getdvar", "mapname").Equals("mp_dome") || (Call<string>("getdvar", "mapname").Equals("mp_exchange") || (Call<string>("getdvar", "mapname").Equals("mp_hardhat") || (Call<string>("getdvar", "mapname").Equals("mp_interchange") || (Call<string>("getdvar", "mapname").Equals("mp_lambeth") || (Call<string>("getdvar", "mapname").Equals("mp_mogadishu") || (Call<string>("getdvar", "mapname").Equals("mp_paris") || (Call<string>("getdvar", "mapname").Equals("mp_plaza2") || (Call<string>("getdvar", "mapname").Equals("mp_seatown") || (Call<string>("getdvar", "mapname").Equals("mp_radar") || (Call<string>("getdvar", "mapname").Equals("mp_underground") || (Call<string>("getdvar", "mapname").Equals("mp_village") || (Call<string>("getdvar", "mapname").Equals("mp_terminal_cls") || (Call<string>("getdvar", "mapname").Equals("mp_cement") || (Call<string>("getdvar", "mapname").Equals("mp_italy") || (Call<string>("getdvar", "mapname").Equals("mp_meteora") || (Call<string>("getdvar", "mapname").Equals("mp_morningwood") || (Call<string>("getdvar", "mapname").Equals("mp_overwatch") || (Call<string>("getdvar", "mapname").Equals("mp_park") || (Call<string>("getdvar", "mapname").Equals("mp_qadeem") || (Call<string>("getdvar", "mapname").Equals("mp_roughneck") || (Call<string>("getdvar", "mapname").Equals("mp_boardwalk") || (Call<string>("getdvar", "mapname").Equals("mp_moab") || (Call<string>("getdvar", "mapname").Equals("mp_nola") || (Call<string>("getdvar", "mapname").Equals("mp_shipbreaker") || (Call<string>("getdvar", "mapname").Equals("mp_aground_ss") || (Call<string>("getdvar", "mapname").Equals("mp_courtyard_ss") || (Call<string>("getdvar", "mapname").Equals("mp_hillside_ss") || (Call<string>("getdvar", "mapname").Equals("mp_restrepo_ss") || (Call<string>("getdvar", "mapname").Equals("mp_crosswalk_ss") || (Call<string>("getdvar", "mapname").Equals("mp_burn_ss") || (Call<string>("getdvar", "mapname").Equals("mp_six_ss"))))))))))))))))))))))))))))))))))))
+                string mapname = GetDvar("mapname");
+                if (mapname.Equals("mp_alpha") || (mapname.Equals("mp_bootleg") || (mapname.Equals("mp_bravo") || (mapname.Equals("mp_dome") || (mapname.Equals("mp_exchange") || (mapname.Equals("mp_hardhat") || (mapname.Equals("mp_interchange") || (mapname.Equals("mp_lambeth") || (mapname.Equals("mp_mogadishu") || (mapname.Equals("mp_paris") || (mapname.Equals("mp_plaza2") || (mapname.Equals("mp_seatown") || (mapname.Equals("mp_radar") || (mapname.Equals("mp_underground") || (mapname.Equals("mp_village") || (mapname.Equals("mp_terminal_cls") || (mapname.Equals("mp_cement") || (mapname.Equals("mp_italy") || (mapname.Equals("mp_meteora") || (mapname.Equals("mp_morningwood") || (mapname.Equals("mp_overwatch") || (mapname.Equals("mp_park") || (mapname.Equals("mp_qadeem") || (mapname.Equals("mp_roughneck") || (mapname.Equals("mp_boardwalk") || (mapname.Equals("mp_moab") || (mapname.Equals("mp_nola") || (mapname.Equals("mp_shipbreaker") || (mapname.Equals("mp_aground_ss") || (mapname.Equals("mp_courtyard_ss") || (mapname.Equals("mp_hillside_ss") || (mapname.Equals("mp_restrepo_ss") || (mapname.Equals("mp_crosswalk_ss") || (mapname.Equals("mp_burn_ss") || (mapname.Equals("mp_six_ss"))))))))))))))))))))))))))))))))))))
                 {
                     player.TakeAllWeapons();
                     player.Weapon();
@@ -175,7 +146,7 @@ namespace InfectedServer
                     SecondaryOffhand(player, player.EntRef);
                     player.AlliesPerks();
                 }
-                if (Call<string>("getdvar", "mapname").Equals("mp_carbon"))
+                if (mapname.Equals("mp_carbon"))
                 {
                     player.TakeAllWeapons();
                     player.Weapon();
@@ -186,16 +157,13 @@ namespace InfectedServer
                 }
             }
         }
-        /*void OnAxis(Entity player)
-        {
-            player.SpawnedPlayer += () => AxisSpawned(player);
-        }*/
+
         private void AxisSpawned(Entity player)
         {
             if (!player.IsPlayer)
                 return;
 
-            if (player.GetField<string>("sessionteam") == "axis")
+            if (player.SessionTeam == "axis")
             {
                 // Ghillie models are precached by the game according to the map's "environment",
                 // so pick them from it instead of a hard-coded map list (a model the map hasn't
@@ -203,7 +171,7 @@ namespace InfectedServer
                 string hands = null;
                 string body = null;
 
-                switch (Call<string>("GetMapCustom", "environment"))
+                switch (GetMapCustom("environment"))
                 {
                     case "desert":
                     case "desert_militia":
@@ -229,26 +197,26 @@ namespace InfectedServer
 
                 if (body != null)
                 {
-                    player.Call("detachall");
-                    player.Call("SetViewModel", hands);
-                    player.Call("SetModel", body);
-                    player.Call("attach", "head_ally_delta_sniper", "j_eyeball", true);
+                    player.DetachAll();
+                    player.SetViewModel(hands);
+                    player.SetModel(body);
+                    player.Attach("head_ally_delta_sniper", "j_eyeball", true);
                 }
 
                 player.AxisPerks();
 
-                string mapname = Call<string>("getdvar", "mapname");
+                string mapname = GetDvar("mapname");
                 if (mapname == "mp_terminal_cls" || mapname == "mp_interchange")
                 {
                     // Was GiveWeapon("nothing") 2 times out of 5 - not a weapon, script error.
                     if (new Random().Next(2) == 0)
                     {
-                        player.Call("SetOffhandPrimaryClass", "other");
+                        player.SetOffhandPrimaryClass("other");
                         player.GiveWeapon("bouncingbetty_mp");
                     }
                 }
 
-                player.SetField("maxHealth", 85);
+                player.MaxHealth = 85;
                 player.Health = 85;
             }
         }
@@ -259,55 +227,44 @@ namespace InfectedServer
             switch (seconds)
             {
                 case 0:
-                    //player.SetClientDvar("camera_thirdperson", "2");
                     player.AxischarA();
                     break;
                 case 1:
-                    //player.SetClientDvar("camera_thirdperson", "2");
                     player.AxischarB();
                     break;
                 case 2:
-                    //player.SetClientDvar("camera_thirdperson", "2");
                     player.AxischarC();
                     break;
                 case 3:
-                    //player.SetClientDvar("camera_thirdperson", "2");
                     player.AxischarD();
                     break;
                 case 4:
-                    //player.SetClientDvar("camera_thirdperson", "2");
                     player.AxischarE();
                     break;
                 case 5:
-                    //player.SetClientDvar("camera_thirdperson", "2");
                     player.AlliescharF();
                     break;
                 case 6:
-                    //player.SetClientDvar("camera_thirdperson", "2");
                     player.AlliescharG();
                     break;
                 case 7:
-                    //player.SetClientDvar("camera_thirdperson", "2");
                     player.AlliescharH();
                     break;
                 case 8:
-                    //player.SetClientDvar("camera_thirdperson", "2");
                     player.AlliescharI();
                     break;
                 case 9:
-                    //player.SetClientDvar("camera_thirdperson", "2");
                     player.AlliescharJ();
                     break;
                 case 10:
-                    //player.SetClientDvar("camera_thirdperson", "2");
                     player.JuggOpforce();
                     break;
                 case 11:
-                    //player.SetClientDvar("camera_thirdperson", "2");
                     player.JuggAlly();
                     break;
             }
         }
+
         public void AlliesModelsCarbon(Entity player, int ID)
         {
             // Only factions loaded on mp_carbon (PMC / Africa militia) and the juggernaut models:
@@ -316,168 +273,121 @@ namespace InfectedServer
             switch (seconds)
             {
                 case 0:
-                    //player.SetClientDvar("camera_thirdperson", "2");
                     player.CarbonA();
                     break;
                 case 1:
-                    //player.SetClientDvar("camera_thirdperson", "2");
                     player.CarbonB();
                     break;
                 case 2:
-                    //player.SetClientDvar("camera_thirdperson", "2");
                     player.CarbonC();
                     break;
                 case 3:
-                    //player.SetClientDvar("camera_thirdperson", "2");
                     player.CarbonD();
                     break;
                 case 4:
-                    //player.SetClientDvar("camera_thirdperson", "2");
                     player.CarbonE();
                     break;
                 case 5:
-                    //player.SetClientDvar("camera_thirdperson", "2");
                     player.CarbonF();
                     break;
                 case 6:
-                    //player.SetClientDvar("camera_thirdperson", "2");
                     player.CarbonG();
                     break;
                 case 7:
-                    //player.SetClientDvar("camera_thirdperson", "2");
                     player.CarbonH();
                     break;
                 case 8:
-                    //player.SetClientDvar("camera_thirdperson", "2");
                     player.CarbonI();
                     break;
-                case 9:
-                    //player.SetClientDvar("camera_thirdperson", "2");
-                    player.CarbonJ();
-                    break;
-                case 10:
-                    //player.SetClientDvar("camera_thirdperson", "2");
-                    player.CarbonK();
-                    break;
-                case 11:
-                    //player.SetClientDvar("camera_thirdperson", "2");
-                    player.CarbonL();
-                    break;
-                case 12:
-                    //player.SetClientDvar("camera_thirdperson", "2");
-                    player.CarbonM();
-                    break;
-                case 13:
-                    //player.SetClientDvar("camera_thirdperson", "2");
-                    player.CarbonN();
-                    break;
-                case 14:
-                    //player.SetClientDvar("camera_thirdperson", "2");
-                    player.CarbonO();
-                    break;
                 case 15:
-                    //player.SetClientDvar("camera_thirdperson", "2");
                     player.JuggOpforce();
                     break;
                 case 16:
-                    //player.SetClientDvar("camera_thirdperson", "2");
                     player.JuggAlly();
-                    break;
-                case 17:
-                    //player.SetClientDvar("camera_thirdperson", "2");
-                    player.CarbonP();
-                    break;
-                case 18:
-                    //player.SetClientDvar("camera_thirdperson", "2");
-                    player.CarbonQ();
-                    break;
-                case 19:
-                    //player.SetClientDvar("camera_thirdperson", "2");
-                    player.CarbonR();
-                    break;
-                case 20:
-                    //player.SetClientDvar("camera_thirdperson", "2");
-                    player.CarbonS();
                     break;
             }
         }
+
         public void PrimaryOffhand(Entity player, int ID)
         {
             int? primary = new Random().Next(6);
             switch (primary)
             {
                 case 0:
-                    player.Call("SetOffhandPrimaryClass", "frag");
+                    player.SetOffhandPrimaryClass("frag");
                     player.GiveWeapon("frag_grenade_mp");
                     break;
                 case 1:
-                    player.Call("SetOffhandPrimaryClass", "throwingknife");
+                    player.SetOffhandPrimaryClass("throwingknife");
                     player.GiveWeapon("throwingknife_mp");
                     break;
                 case 2:
-                    player.Call("SetOffhandPrimaryClass", "other");
+                    player.SetOffhandPrimaryClass("other");
                     player.GiveWeapon("c4_mp");
                     break;
                 case 3:
-                    player.Call("SetOffhandPrimaryClass", "other");
+                    player.SetOffhandPrimaryClass("other");
                     player.GiveWeapon("semtex_mp");
                     break;
                 case 4:
-                    player.Call("SetOffhandPrimaryClass", "other");
+                    player.SetOffhandPrimaryClass("other");
                     player.GiveWeapon("claymore_mp");
                     break;
                 case 5:
-                    player.Call("SetOffhandPrimaryClass", "other");
+                    player.SetOffhandPrimaryClass("other");
                     player.GiveWeapon("bouncingbetty_mp");
                     break;
             }
         }
+
         public void SecondaryOffhand(Entity player, int ID)
         {
             int? secondary = new Random().Next(5);
             switch (secondary)
             {
                 case 0:
-                    player.Call("SetOffhandSecondaryClass", "flash");
+                    player.SetOffhandSecondaryClass("flash");
                     player.GiveWeapon("flash_grenade_mp");
                     break;
                 case 1:
-                    player.Call("SetOffhandSecondaryClass", "smoke");
+                    player.SetOffhandSecondaryClass("smoke");
                     player.GiveWeapon("concussion_grenade_mp");
                     break;
                 case 2:
-                    player.Call("SetOffhandSecondaryClass", "smoke");
+                    player.SetOffhandSecondaryClass("smoke");
                     player.GiveWeapon("smoke_grenade_mp");
                     break;
                 case 3:
-                    player.Call("SetOffhandSecondaryClass", "flash");
+                    player.SetOffhandSecondaryClass("flash");
                     player.GiveWeapon("trophy_mp");
                     break;
                 case 4:
-                    player.Call("SetOffhandSecondaryClass", "flash");
+                    player.SetOffhandSecondaryClass("flash");
                     player.GiveWeapon("emp_grenade_mp");
-                    player.Call("setweaponammoclip", "emp_grenade_mp", 2);
-                    player.Call("setweaponammostock", "emp_grenade_mp", 2);
+                    player.SetWeaponAmmoClip("emp_grenade_mp", 2);
+                    player.SetWeaponAmmoStock("emp_grenade_mp", 2);
                     break;
             }
         }
+
         public void START_GAME()
         {
             Utilities.ExecuteCommand("set scr_killcam_time \"7\"");
             Utilities.ExecuteCommand("set scr_killcam_posttime \"2\"");
 
-            OnNotify("prematch_done", () =>
+            GameNotify.On("prematch_done", (ent, p) =>
             {
-                //Function.Call("SetTeamRadar", "axis", true);
                 InitializateLevel();
-                Notify("spawn_uav");
-                //Utilities.RawSayAll("^:INFECTED ^7Mod v2.0");
-                Call("iprintln", "^:INFECTED ^7Classic ^2v3.1");
+                ScriptEvents.Raise("spawn_uav");
+                IPrintLn("^:INFECTED ^7Classic ^2v3.1");
             });
-        }       
+        }
 
-        public void ShowStreakHUD(Entity self, String streakname, String streakicon, String pointstreak, String earnSound, String killstreakSound)
+        public void ShowStreakHUD(Entity self, string streakname, string streakicon, string pointstreak, string earnSound, string killstreakSound)
         {
+            if (!self.IsPlayer || !self.HasField("streaknameHUD"))
+                return;
+
             self.GetField<HudElem>("streaknameHUD").SetText(streakname);
             self.GetField<HudElem>("streaknameHUD").Alpha = 1;
 
@@ -488,73 +398,50 @@ namespace InfectedServer
             self.GetField<HudElem>("pointstreakHUD").SetText(pointstreak);
             self.GetField<HudElem>("pointstreakHUD").Alpha = 1;
 
-            self.Call("PlayLocalSound", killstreakSound);
+            self.PlayLocalSound(killstreakSound);
             PlayLeaderDialog(self, earnSound);
 
             AfterDelay(2000, () =>
             {
                 // The player's HUD elements are freed when they disconnect.
-                if (!self.IsPlayer)
+                if (!self.IsPlayer || !self.HasField("streaknameHUD"))
                     return;
 
-                self.GetField<HudElem>("streaknameHUD").Call("FadeOverTime", .2f);
+                self.GetField<HudElem>("streaknameHUD").FadeOverTime(.2f);
                 self.GetField<HudElem>("streaknameHUD").Alpha = 0;
 
-                self.GetField<HudElem>("streakiconHUD").Call("ScaleOverTime", 1.0f, 96, 96);
-                self.GetField<HudElem>("streakiconHUD").Call("FadeOverTime", .5f);
+                self.GetField<HudElem>("streakiconHUD").ScaleOverTime(1.0f, 96, 96);
+                self.GetField<HudElem>("streakiconHUD").FadeOverTime(.5f);
                 self.GetField<HudElem>("streakiconHUD").Alpha = 0;
 
-                self.GetField<HudElem>("pointstreakHUD").Call("FadeOverTime", .2f);
+                self.GetField<HudElem>("pointstreakHUD").FadeOverTime(.2f);
                 self.GetField<HudElem>("pointstreakHUD").Alpha = 0;
             });
         }
 
-        public void XpEventPopup(Entity self, String message, Vector3 hudColor, Single glowAlpha)
+        public void XpEventPopup(Entity self, string message, Vector3 hudColor, float glowAlpha)
         {
-            self.GetField<HudElem>("hud_xpEventPopup").Color = hudColor;
-            self.GetField<HudElem>("hud_xpEventPopup").GlowColor = hudColor;
-            self.GetField<HudElem>("hud_xpEventPopup").GlowAlpha = glowAlpha;
+            if (!self.IsPlayer || !self.HasField("hud_xpEventPopup"))
+                return;
 
-            self.GetField<HudElem>("hud_xpEventPopup").SetText(message);
-            self.GetField<HudElem>("hud_xpEventPopup").Alpha = 0.85f;
+            HudElem popup = self.GetField<HudElem>("hud_xpEventPopup");
+            popup.Color = hudColor;
+            popup.GlowColor = hudColor;
+            popup.GlowAlpha = glowAlpha;
+
+            popup.SetText(message);
+            popup.Alpha = 0.85f;
 
             AfterDelay(5000, () =>
             {
-                if (!self.IsPlayer)
+                if (!self.IsPlayer || !self.HasField("hud_xpEventPopup"))
                     return;
 
-                self.GetField<HudElem>("hud_xpEventPopup").Call("FadeOverTime", 0.75f);
-                self.GetField<HudElem>("hud_xpEventPopup").Alpha = 0;
+                HudElem hud = self.GetField<HudElem>("hud_xpEventPopup");
+                hud.FadeOverTime(0.75f);
+                hud.Alpha = 0;
             });
         }
-        /*public void Updater(Entity attacker)
-        {
-            AfterDelay(250, () =>
-            {                
-                if (STREAK["ac130"] == attacker.GetField<int>("Kills"))
-                {
-                    GiveKillstreak(attacker, "ac130");
-                }
-                else if (STREAK["predator_missile"] == attacker.GetField<int>("Kills"))
-                {
-                    GiveKillstreak(attacker, "predator_missile");
-                }
-            });
-        }
-        public override void OnPlayerKilled(Entity player, Entity inflictor, Entity attacker, int damage, string mod, string weapon, Vector3 dir, string hitLoc)
-        {
-            if (attacker.IsPlayer && player.IsPlayer && player != attacker && attacker.GetField<string>("SessionTeam") == "allies")
-            {
-                Updater(attacker);
-                //attacker.SetField("Kills", attacker.Call<int>("GetPlayerData", "killstreaksState", "count"));
-
-                if (attacker.Call<int>("GetPlayerData", "killstreaksState", "icons", 0) == MOAB_INDEX &&
-                    attacker.Call<int>("GetPlayerData", "killstreaksState", "hasStreak", 0) == 1)
-                    //Notify("anticamp_start", attacker);
-                    Notify("set_vest_armor", attacker);
-            }
-            base.OnPlayerKilled(player, inflictor, attacker, damage, mod, weapon, dir, hitLoc);
-        }*/
 
         public override EventEat OnSay2(Entity player, string name, string message)
         {
@@ -562,37 +449,37 @@ namespace InfectedServer
             // arbitrary slot number (e.g. 99999) went straight into Entity.GetEntity -> crash.
 
             if (message == "pos")
-                Log.Info(player.Origin.ToString());
+                InfinityScript.Log.Info(player.Origin.ToString());
             return base.OnSay2(player, name, message);
         }
+
         private void GiveKillstreak(Entity self, string streak)
         {
             switch (streak)
-            {                
-
+            {
                 case "ac130":
-                    self.Call("SetActionSlot", 4, "weapon", GetKillstreakWeapon("ac130"));
+                    self.SetActionSlot(4, "weapon", GetKillstreakWeapon("ac130"));
                     self.GiveWeapon(GetKillstreakWeapon("ac130"));
 
-                    self.Call("SetPlayerData", "killstreaksState", "hasStreak", 0, true);
-                    self.Call("SetPlayerData", "killstreaksState", "icons", 0, GetKillstreakIndex("ac130"));
+                    self.SetPlayerData("killstreaksState", "hasStreak", 0, true);
+                    self.SetPlayerData("killstreaksState", "icons", 0, GetKillstreakIndex("ac130"));
 
-                    Notify("ShowStreakHUD", self, "AC130",
+                    ScriptEvents.Raise("ShowStreakHUD", self, "AC130",
                         GetKillstreakDpadIcon("ac130"),
-                        self.GetField<int>("Kills") + " Point Streak!",
+                        self.Kills + " Point Streak!",
                         GetKillstreakEarnSound("ac130"), GetKillstreakSound("ac130"));
                     break;
 
                 case "predator_missile":
-                    self.Call("SetActionSlot", 4, "weapon", GetKillstreakWeapon("predator_missile"));
+                    self.SetActionSlot(4, "weapon", GetKillstreakWeapon("predator_missile"));
                     self.GiveWeapon(GetKillstreakWeapon("predator_missile"));
 
-                    self.Call("SetPlayerData", "killstreaksState", "hasStreak", 0, true);
-                    self.Call("SetPlayerData", "killstreaksState", "icons", 0, GetKillstreakIndex("predator_missile"));
+                    self.SetPlayerData("killstreaksState", "hasStreak", 0, true);
+                    self.SetPlayerData("killstreaksState", "icons", 0, GetKillstreakIndex("predator_missile"));
 
-                    Notify("ShowStreakHUD", self, "Predator missile",
+                    ScriptEvents.Raise("ShowStreakHUD", self, "Predator missile",
                         GetKillstreakDpadIcon("predator_missile"),
-                        self.GetField<int>("Kills") + " Point Streak!",
+                        self.Kills + " Point Streak!",
                         GetKillstreakEarnSound("predator_missile"), GetKillstreakSound("predator_missile"));
                     break;
             }

@@ -1,8 +1,7 @@
 ﻿using System;
-using System.Collections.Generic;
 using InfinityScript;
 using InfectedServer;
-using static InfectedServer.LevelClass.INFO;
+using static InfinityScript.GSCFunctions;
 
 namespace INF
 {
@@ -12,66 +11,60 @@ namespace INF
         {
             PlayerConnected += new Action<Entity>(entity =>
             {
-                int conn = entity.NewConnection("DeathStreak");
-                entity.SpawnedPlayer += () =>
-                {
-                    // Handlers of previous players in this slot stay registered.
-                    if (entity.IsSameConnection("DeathStreak", conn))
-                        AlliesSpawned(entity);
-                };
+                // Removed automatically on "disconnect": no handlers of previous players in this slot.
+                entity.OnNotify("spawned_player", p => CheckStreak(entity));
                 entity.SetField("deathstreak", 0);
             });
         }
-        private void AlliesSpawned(Entity player)
-        {
-            CheckStreak(player);
-        }
+
+        private static int GetDeathStreak(Entity player) => player.GetFieldOr("deathstreak", 0);
+
         public override void OnPlayerKilled(Entity player, Entity inflictor, Entity attacker, int damage, string mod, string weapon, Vector3 dir, string hitLoc)
         {
             if (!player.IsValidPlayer())
                 return;
 
-            if (mod != "MOD_SUICIDE" && player.GetField<string>("sessionteam") == "axis")
+            if (mod != "MOD_SUICIDE" && player.SessionTeam == "axis")
             {
-                player.SetField("deathstreak", player.GetField<int>("deathstreak") + 1);
-                //attacker.SetField("deathstreak", 0);
+                player.SetField("deathstreak", GetDeathStreak(player) + 1);
             }
-            if (player.GetField<string>("sessionteam") == "allies" && attacker.IsValidPlayer())
+            if (player.SessionTeam == "allies" && attacker.IsValidPlayer())
             {
                 attacker.SetField("deathstreak", 0);
             }
         }
+
         private void CheckStreak(Entity player)
         {
-            if (player.GetField<int>("deathstreak") == 2)
+            if (!player.IsPlayer)
+                return;
+
+            int streak = GetDeathStreak(player);
+
+            if (streak == 2)
             {
-                player.Call("SetOffhandPrimaryClass", "other");
+                player.SetOffhandPrimaryClass("other");
                 player.GiveWeapon("bouncingbetty_mp");
-                //Notify("ShowStreakHUD", player, "Blast Shield Pro", GetKillstreakDpadIcon("_specialty_blastshield_ks_pro"), "Proficiency: Kick", "achieve_blastshield", "earn_perk");
             }
-            if (player.GetField<int>("deathstreak") == 4)
+            if (streak == 4)
             {
                 player.GiveWeapon("riotshield_mp");
-                player.AfterDelay(1000, entity =>
+                AfterDelay(1000, () =>
                 {
                     if (player.IsPlayer)
                         player.SwitchToWeaponImmediate("riotshield_mp");
                 });
-                //Notify("ShowStreakHUD", player, "Blast Shield Pro", GetKillstreakDpadIcon("_specialty_blastshield_ks_pro"), "Proficiency: Kick", "achieve_blastshield", "earn_perk");
             }
-            if (player.GetField<int>("deathstreak") == 6)
+            if (streak == 6)
             {
-                player.Call("SetOffhandPrimaryClass", "smoke");
-                player.GiveWeapon("smoke_grenade_mp");                
-                //Notify("ShowStreakHUD", player, "Blast Shield Pro", GetKillstreakDpadIcon("_specialty_blastshield_ks_pro"), "Proficiency: Kick", "achieve_blastshield", "earn_perk");
+                player.SetOffhandPrimaryClass("smoke");
+                player.GiveWeapon("smoke_grenade_mp");
             }
-            if (player.GetField<int>("deathstreak") == 16)
+            if (streak == 16)
             {
-                player.Call("SetOffhandPrimaryClass", "throwingknife");
+                player.SetOffhandPrimaryClass("throwingknife");
                 player.GiveWeapon("throwingknife_mp");
-                //Notify("ShowStreakHUD", player, "Blast Shield Pro", GetKillstreakDpadIcon("_specialty_blastshield_ks_pro"), "Proficiency: Kick", "achieve_blastshield", "earn_perk");
             }
         }
     }
 }
-    

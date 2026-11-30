@@ -17,11 +17,10 @@
     <DebugSymbols>true</DebugSymbols>
     <DebugType>full</DebugType>
     <Optimize>false</Optimize>
-    <OutputPath>..\..\..\TeknoServer\scripts\</OutputPath>
+    <OutputPath>bin\Debug\</OutputPath>
     <DefineConstants>DEBUG;TRACE</DefineConstants>
     <ErrorReport>prompt</ErrorReport>
     <WarningLevel>4</WarningLevel>
-    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Release|AnyCPU' ">
     <DebugType>pdbonly</DebugType>
@@ -32,27 +31,21 @@
     <WarningLevel>4</WarningLevel>
   </PropertyGroup>
   <ItemGroup>
-    <Reference Include="InfinityScript.old">
-      <HintPath>..\..\..\TeknoServer\InfinityScript.old.dll</HintPath>
+    <!-- New InfinityScript (copy of InfinityScript\bin\Release\InfinityScript.dll). The server
+         loads its own InfinityScript.dll; this copy is only for building. -->
+    <Reference Include="InfinityScript">
+      <HintPath>lib\InfinityScript.dll</HintPath>
+      <Private>False</Private>
     </Reference>
     <Reference Include="System" />
     <Reference Include="System.Core" />
-    <Reference Include="System.Xml.Linq" />
-    <Reference Include="System.Data.DataSetExtensions" />
-    <Reference Include="Microsoft.CSharp" />
-    <Reference Include="System.Data" />
-    <Reference Include="System.Xml" />
   </ItemGroup>
   <ItemGroup>
     <Compile Include="3rd.cs" />
-    <Compile Include="AntiCampINF.cs" />
-    <Compile Include="AntiFallINF.cs" />
-    <Compile Include="AntiRQ.cs" />
     <Compile Include="AntiCampNew.cs" />
-    <Compile Include="AntiCampAxis.cs" />
-    <Compile Include="Axis.cs" />
     <Compile Include="DeathStreak.cs" />
-    <Compile Include="Guards.cs" />
+    <Compile Include="Events.cs" />
+    <Compile Include="Common.cs" />
     <Compile Include="KILLSTREAKS\Static.cs" />
     <Compile Include="KILLSTREAKS\RemoteMissile.cs" />
     <Compile Include="KILLSTREAKS\GamePlay.cs" />
@@ -66,11 +59,4 @@
     <Compile Include="UAV.cs" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
-  <!-- To modify your build process, add your task inside one of the targets below and uncomment it. 
-       Other similar extension points exist, see Microsoft.Common.targets.
-  <Target Name="BeforeBuild">
-  </Target>
-  <Target Name="AfterBuild">
-  </Target>
-  -->
 </Project>
