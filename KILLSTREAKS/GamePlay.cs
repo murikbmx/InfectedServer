@@ -77,6 +77,7 @@ namespace InfectedServer
             // player in this slot don't fire again (was: N reconnects = N AC130s per weapon switch).
             player.OnNotify("spawned_player", p =>
             {
+                player.SetField("is_jugg", 0);
                 AlliesSpawned(player);
                 AxisSpawned(player);
             });
@@ -156,7 +157,8 @@ namespace InfectedServer
 
             player.TakeAllWeapons();
             player.Weapon();
-            player.ApplyRandomSurvivorModel(MapName == "mp_carbon");
+            // A juggernaut skin earns "AC130 Strike" (see AC130Strike).
+            player.SetField("is_jugg", player.ApplyRandomSurvivorModel(MapName == "mp_carbon") ? 1 : 0);
             PrimaryOffhand(player);
             SecondaryOffhand(player);
             player.AlliesPerks();

@@ -52,6 +52,7 @@
     <Compile Include="KILLSTREAKS\GamePlay.cs" />
     <Compile Include="KILLSTREAKS\HUDClass.cs" />
     <Compile Include="KILLSTREAKS\AC130.cs" />
+    <Compile Include="KILLSTREAKS\AC130Strike.cs" />
     <Compile Include="KILLSTREAKS\LevelClass.cs" />
     <Compile Include="MapEditor.cs" />
     <Compile Include="NoReconnect.cs" />

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -26,6 +26,9 @@ namespace InfectedServer
         /// <summary>AC130 duration, seconds.</summary>
         public static int AC130Duration { get; private set; } = 50;
 
+        /// <summary>Kills in one life for "AC130 Strike" (survivors with a juggernaut skin only).</summary>
+        public static int JuggStrikeKills { get; private set; } = 5;
+
         /// <summary>Most entities MapEditor may spawn (the engine has 2048 for everything).</summary>
         public static int MaxEditorEntities { get; private set; } = 700;
 
@@ -44,6 +47,8 @@ namespace InfectedServer
             "AC130Kills=" + AC130Kills + "\r\n" +
             "# AC130 duration, seconds\r\n" +
             "AC130Duration=" + AC130Duration + "\r\n" +
+            "# Kills in one life for AC130 Strike (survivors that spawned as a juggernaut)\r\n" +
+            "JuggStrikeKills=" + JuggStrikeKills + "\r\n" +
             "# Most entities the map editor may spawn (the engine has 2048 in total)\r\n" +
             "MaxEditorEntities=" + MaxEditorEntities + "\r\n";
 
@@ -87,6 +92,7 @@ namespace InfectedServer
                 AntiCampKills = Get(values, "AntiCampKills", AntiCampKills);
                 AC130Kills = Get(values, "AC130Kills", AC130Kills);
                 AC130Duration = Get(values, "AC130Duration", AC130Duration);
+                JuggStrikeKills = Get(values, "JuggStrikeKills", JuggStrikeKills);
                 MaxEditorEntities = Get(values, "MaxEditorEntities", MaxEditorEntities);
             }
             catch (Exception e)
