@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using InfinityScript;
 
 using static InfinityScript.GSCFunctions;
@@ -129,35 +130,37 @@ namespace InfectedServer
             });
         }
 
+        // Maps where survivors get a random class (models from the map's factions). On maps not
+        // listed here the game's own class is kept, as before.
+        private static readonly HashSet<string> SurvivorClassMaps = new HashSet<string>()
+        {
+            "mp_alpha", "mp_bootleg", "mp_bravo", "mp_dome", "mp_exchange", "mp_hardhat", "mp_interchange",
+            "mp_lambeth", "mp_mogadishu", "mp_paris", "mp_plaza2", "mp_seatown", "mp_radar", "mp_underground",
+            "mp_village", "mp_terminal_cls", "mp_cement", "mp_italy", "mp_meteora", "mp_morningwood",
+            "mp_overwatch", "mp_park", "mp_qadeem", "mp_roughneck", "mp_boardwalk", "mp_moab", "mp_nola",
+            "mp_shipbreaker", "mp_aground_ss", "mp_courtyard_ss", "mp_hillside_ss", "mp_restrepo_ss",
+            "mp_crosswalk_ss", "mp_burn_ss", "mp_six_ss",
+            "mp_carbon",
+        };
+
+        // Read once per map (the script is created when the level loads).
+        private readonly string MapName = GetDvar("mapname");
+
         private void AlliesSpawned(Entity player)
         {
             if (!player.IsPlayer)
                 return;
 
-            if (player.SessionTeam == "allies")
-            {
-                string mapname = GetDvar("mapname");
-                if (mapname.Equals("mp_alpha") || (mapname.Equals("mp_bootleg") || (mapname.Equals("mp_bravo") || (mapname.Equals("mp_dome") || (mapname.Equals("mp_exchange") || (mapname.Equals("mp_hardhat") || (mapname.Equals("mp_interchange") || (mapname.Equals("mp_lambeth") || (mapname.Equals("mp_mogadishu") || (mapname.Equals("mp_paris") || (mapname.Equals("mp_plaza2") || (mapname.Equals("mp_seatown") || (mapname.Equals("mp_radar") || (mapname.Equals("mp_underground") || (mapname.Equals("mp_village") || (mapname.Equals("mp_terminal_cls") || (mapname.Equals("mp_cement") || (mapname.Equals("mp_italy") || (mapname.Equals("mp_meteora") || (mapname.Equals("mp_morningwood") || (mapname.Equals("mp_overwatch") || (mapname.Equals("mp_park") || (mapname.Equals("mp_qadeem") || (mapname.Equals("mp_roughneck") || (mapname.Equals("mp_boardwalk") || (mapname.Equals("mp_moab") || (mapname.Equals("mp_nola") || (mapname.Equals("mp_shipbreaker") || (mapname.Equals("mp_aground_ss") || (mapname.Equals("mp_courtyard_ss") || (mapname.Equals("mp_hillside_ss") || (mapname.Equals("mp_restrepo_ss") || (mapname.Equals("mp_crosswalk_ss") || (mapname.Equals("mp_burn_ss") || (mapname.Equals("mp_six_ss"))))))))))))))))))))))))))))))))))))
-                {
-                    player.TakeAllWeapons();
-                    player.Weapon();
-                    AlliesModels(player, player.EntRef);
-                    PrimaryOffhand(player, player.EntRef);
-                    SecondaryOffhand(player, player.EntRef);
-                    player.AlliesPerks();
-                }
-                if (mapname.Equals("mp_carbon"))
-                {
-                    player.TakeAllWeapons();
-                    player.Weapon();
-                    AlliesModelsCarbon(player, player.EntRef);
-                    PrimaryOffhand(player, player.EntRef);
-                    SecondaryOffhand(player, player.EntRef);
-                    player.AlliesPerks();
-                }
-            }
-        }
+            if (player.SessionTeam != "allies" || !SurvivorClassMaps.Contains(MapName))
+                return;
 
+            player.TakeAllWeapons();
+            player.Weapon();
+            player.ApplyRandomSurvivorModel(MapName == "mp_carbon");
+            PrimaryOffhand(player);
+            SecondaryOffhand(player);
+            player.AlliesPerks();
+        }
         private void AxisSpawned(Entity player)
         {
             if (!player.IsPlayer)
@@ -205,8 +208,7 @@ namespace InfectedServer
 
                 player.AxisPerks();
 
-                string mapname = GetDvar("mapname");
-                if (mapname == "mp_terminal_cls" || mapname == "mp_interchange")
+                if (MapName == "mp_terminal_cls" || MapName == "mp_interchange")
                 {
                     // Was GiveWeapon("nothing") 2 times out of 5 - not a weapon, script error.
                     if (new Random().Next(2) == 0)
@@ -221,94 +223,7 @@ namespace InfectedServer
             }
         }
 
-        public void AlliesModels(Entity player, int ID)
-        {
-            int? seconds = new Random().Next(12);
-            switch (seconds)
-            {
-                case 0:
-                    player.AxischarA();
-                    break;
-                case 1:
-                    player.AxischarB();
-                    break;
-                case 2:
-                    player.AxischarC();
-                    break;
-                case 3:
-                    player.AxischarD();
-                    break;
-                case 4:
-                    player.AxischarE();
-                    break;
-                case 5:
-                    player.AlliescharF();
-                    break;
-                case 6:
-                    player.AlliescharG();
-                    break;
-                case 7:
-                    player.AlliescharH();
-                    break;
-                case 8:
-                    player.AlliescharI();
-                    break;
-                case 9:
-                    player.AlliescharJ();
-                    break;
-                case 10:
-                    player.JuggOpforce();
-                    break;
-                case 11:
-                    player.JuggAlly();
-                    break;
-            }
-        }
-
-        public void AlliesModelsCarbon(Entity player, int ID)
-        {
-            // Only factions loaded on mp_carbon (PMC / Africa militia) and the juggernaut models:
-            // CarbonJ (Delta head) and CarbonK..S (henchmen / SAS) set models the map doesn't have.
-            int? seconds = new int[] { 0, 1, 2, 3, 4, 5, 6, 7, 8, 15, 16 }[new Random().Next(11)];
-            switch (seconds)
-            {
-                case 0:
-                    player.CarbonA();
-                    break;
-                case 1:
-                    player.CarbonB();
-                    break;
-                case 2:
-                    player.CarbonC();
-                    break;
-                case 3:
-                    player.CarbonD();
-                    break;
-                case 4:
-                    player.CarbonE();
-                    break;
-                case 5:
-                    player.CarbonF();
-                    break;
-                case 6:
-                    player.CarbonG();
-                    break;
-                case 7:
-                    player.CarbonH();
-                    break;
-                case 8:
-                    player.CarbonI();
-                    break;
-                case 15:
-                    player.JuggOpforce();
-                    break;
-                case 16:
-                    player.JuggAlly();
-                    break;
-            }
-        }
-
-        public void PrimaryOffhand(Entity player, int ID)
+        public void PrimaryOffhand(Entity player)
         {
             int? primary = new Random().Next(6);
             switch (primary)
@@ -340,7 +255,7 @@ namespace InfectedServer
             }
         }
 
-        public void SecondaryOffhand(Entity player, int ID)
+        public void SecondaryOffhand(Entity player)
         {
             int? secondary = new Random().Next(5);
             switch (secondary)

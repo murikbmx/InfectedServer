@@ -9,8 +9,7 @@ namespace InfectedServer.KILLSTREAKS
 {
 	public class RemoteMissile : BaseScript
 	{
-		private Dictionary<string, int> KillClients = new Dictionary<string, int>();
-		private Dictionary<string, bool> ActiveForPlayer = new Dictionary<string, bool>();
+		private readonly HwidKillCounter Kills = new HwidKillCounter(() => InfectedConfig.PredatorKills);
 		public static Entity UAV_MODEL;
 
 		public RemoteMissile()
@@ -20,18 +19,7 @@ namespace InfectedServer.KILLSTREAKS
 			ScriptEvents.On("spawn_uav", a => SpawnUAV());
 
 			ScriptEvents.On("remote_mortar", a => RideUAV((Entity)a[0]));
-			PlayerConnected += new Action<Entity>(player =>
-			{
-				ResetCounters(player);
-				player.OnNotify("spawned_player", p => ResetCounters(player));
-			});
-		}
-
-		private void ResetCounters(Entity player)
-		{
-			string hwid = player.HWID.ToLower();
-			KillClients[hwid] = 0;
-			ActiveForPlayer[hwid] = false;
+			PlayerConnected += new Action<Entity>(player => Kills.Track(player));
 		}
 
 		public void SpawnUAV()
@@ -75,7 +63,7 @@ namespace InfectedServer.KILLSTREAKS
 			ShotFiredDarkScreenOverlay(player);
 
 			UAVShotingWaiter(player);
-			Say(player, "^8" + player.Name + "^7: I got Predator^7!", "^9" + player.Name + "^7: I got Predator^7!");
+			Common.SayToTeams(player, "^8" + player.Name + "^7: I got Predator^7!", "^9" + player.Name + "^7: I got Predator^7!");
 		}
 
 		public void AttachPlayer(Entity player)
@@ -256,50 +244,8 @@ namespace InfectedServer.KILLSTREAKS
 
 		public override void OnPlayerKilled(Entity player, Entity inflictor, Entity attacker, int damage, string mod, string weapon, Vector3 dir, string hitLoc)
 		{
-			try
-			{
-				// HWID of a non-client (world/trigger) reads client memory at a foreign index.
-				if (!attacker.IsValidPlayer())
-					return;
-
-				if (player != attacker && mod != "MOD_FALLING" && mod != "MOD_SUICIDE")
-				{
-					string hwid = attacker.HWID.ToLower();
-					if (KillClients.ContainsKey(hwid))
-					{
-						KillClients[hwid]++;
-
-						if (KillClients[hwid] >= 15 && !ActiveForPlayer[hwid])
-						{
-							ScriptEvents.Raise("predator_missile", attacker);
-							ActiveForPlayer[hwid] = true;
-						}
-					}
-					else
-					{
-						KillClients.Add(hwid, 0);
-						ActiveForPlayer[hwid] = false;
-					}
-				}
-			}
-			catch (Exception e)
-			{
-				InfinityScript.Log.Error("[INFECTED] RemoteMissile.OnPlayerKilled: " + e);
-			}
-		}
-
-		public void Say(Entity self, string messageFriendly, string messageEnemy)
-		{
-			foreach (Entity player in Players)
-			{
-				if (!player.IsPlayer)
-					continue;
-
-				if (player.SessionTeam == self.SessionTeam)
-					Utilities.RawSayTo(player, messageFriendly);
-				else
-					Utilities.RawSayTo(player, messageEnemy);
-			}
+			if (Kills.RegisterKill(player, attacker, mod))
+				ScriptEvents.Raise("predator_missile", attacker);
 		}
 	}
 }

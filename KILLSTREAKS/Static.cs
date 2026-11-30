@@ -1,7 +1,5 @@
 ﻿using System;
 using System.Collections.Generic;
-using System.Linq;
-using System.Text;
 using InfinityScript;
 using static InfinityScript.GSCFunctions;
 
@@ -14,31 +12,35 @@ namespace InfectedServer
             player.DetachAll();
             player.SetModel("mp_fullbody_opforce_juggernaut");
             player.SetViewModel("viewhands_juggernaut_opforce");
-            //player.SetField("juggernaut", new Parameter(player.CreateTemplateOverlay("goggles_overlay")));
         }
+
         public static void JuggAlly(this Entity player)
         {
             player.DetachAll();
             player.SetModel("mp_fullbody_ally_juggernaut");
             player.SetViewModel("viewhands_juggernaut_ally");
-            //player.SetField("juggernaut", new Parameter(player.CreateTemplateOverlay("goggles_overlay")));
         }
+
+        private static readonly string[] AxisPerkList =
+        {
+            "specialty_longersprint", "specialty_fastmantle", "specialty_quickdraw", "specialty_fastoffhand",
+            "specialty_stalker", "specialty_rollover", "specialty_assists", "specialty_bulletaccuracy",
+            "specialty_fastsprintrecovery", "specialty_autospot", "specialty_holdbreath", "specialty_lightweight",
+            "specialty_fastermelee", "specialty_quieter",
+        };
+
+        private static readonly string[] AlliesPerkList =
+        {
+            "specialty_fastreload", "specialty_quickswap", "specialty_longersprint", "specialty_fastmantle",
+            "specialty_stalker", "specialty_bulletaccuracy", "specialty_fastsprintrecovery", "specialty_bulletpenetration",
+            "specialty_quickdraw", "specialty_fastoffhand", "specialty_lightweight",
+        };
+
         public static void AxisPerks(this Entity player)
         {
-            player.SetPerk("specialty_longersprint", true, false);
-            player.SetPerk("specialty_fastmantle", true, false);
-            player.SetPerk("specialty_quickdraw", true, false);
-            player.SetPerk("specialty_fastoffhand", true, false);
-            player.SetPerk("specialty_stalker", true, false);
-            player.SetPerk("specialty_rollover", true, false);
-            player.SetPerk("specialty_assists", true, false);
-            player.SetPerk("specialty_bulletaccuracy", true, false);
-            player.SetPerk("specialty_fastsprintrecovery", true, false);
-            player.SetPerk("specialty_autospot", true, false);
-            player.SetPerk("specialty_holdbreath", true, false);
-            player.SetPerk("specialty_lightweight", true, false);
-            player.SetPerk("specialty_fastermelee", true, false);
-            player.SetPerk("specialty_quieter", true, false);
+            foreach (string perk in AxisPerkList)
+                player.SetPerk(perk, true, false);
+
             player.SetClientDvar("lowAmmoWarningNoAmmoColor1", "0 0 0 0");
             player.SetClientDvar("lowAmmoWarningNoAmmoColor2", "0 0 0 0");
             player.SetClientDvar("lowAmmoWarningNoReloadColor1", "0 0 0 0");
@@ -46,679 +48,193 @@ namespace InfectedServer
             player.SetClientDvar("lowAmmoWarningColor1", "1 0 0");
             player.SetClientDvar("lowAmmoWarningColor2", "1 0 0");
         }
+
         public static void AlliesPerks(this Entity player)
         {
-            player.SetPerk("specialty_fastreload", true, false);
-            player.SetPerk("specialty_quickswap", true, false);
-            player.SetPerk("specialty_longersprint", true, false);
-            player.SetPerk("specialty_fastmantle", true, false);
-            player.SetPerk("specialty_stalker", true, false);
-            player.SetPerk("specialty_bulletaccuracy", true, false);
-            player.SetPerk("specialty_fastsprintrecovery", true, false);
-            player.SetPerk("specialty_bulletpenetration", true, false);
-            player.SetPerk("specialty_quickdraw", true, false);
-            player.SetPerk("specialty_fastoffhand", true, false);
-            player.SetPerk("specialty_lightweight", true, false);            
+            foreach (string perk in AlliesPerkList)
+                player.SetPerk(perk, true, false);
         }
-        public static void SetModelInfected(this Entity player)
+
+        /// <summary>One character model: view hands, body (random of Bodies) and head (random of Heads).</summary>
+        private sealed class CharModel
         {
-            switch (GetMapCustom("environment"))
+            public string ViewModel;
+            public string[] Bodies;
+            public string[] Heads;
+
+            public CharModel(string viewModel, string body, params string[] heads)
+                : this(viewModel, new[] { body }, heads)
             {
-                case "desert":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_iw5_ghillie_desert");
-                    player.SetModel("mp_body_ally_ghillie_desert_sniper");
-                    break;
-                case "arctic":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_iw5_ghillie_arctic");
-                    player.SetModel("mp_body_ally_ghillie_desert_sniper");
-                    break;
-                case "urban":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_iw5_ghillie_urban");
-                    player.SetModel("mp_body_ally_ghillie_urban_sniper");
-                    break;
-                case "forest":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_iw5_ghillie_woodland");
-                    player.SetModel("mp_body_ally_ghillie_woodland_sniper");
-                    break;
-                case "forest_militia":
-                    player.SetViewModel("viewhands_iw5_ghillie_woodland");
-                    player.SetModel("mp_body_ally_ghillie_woodland_sniper");
-                    //player.Call("HidePart", "j_helmet");
-                    break;
-                case "desert_militia":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_iw5_ghillie_desert");
-                    player.SetModel("mp_body_ally_ghillie_desert_sniper");
-                    //player.Call("HidePart", "j_helmet");
-                    break;
-                case "arctic_militia":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_iw5_ghillie_arctic");
-                    player.SetModel("mp_body_ally_ghillie_desert_sniper");
-                    //player.Call("HidePart", "j_helmet");
-                    break;
-                case "urban_militia":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_iw5_ghillie_urban");
-                    player.SetModel("mp_body_ally_ghillie_urban_sniper");
-                    //player.Call("HidePart", "j_helmet");
-                    break;
             }
+
+            public CharModel(string viewModel, string[] bodies, params string[] heads)
+            {
+                ViewModel = viewModel;
+                Bodies = bodies;
+                Heads = heads;
+            }
+
+            public void Apply(Entity player)
+            {
+                player.DetachAll();
+                player.SetViewModel(ViewModel);
+                player.SetModel(Pick(Bodies));
+                player.Attach(Pick(Heads), "j_eyeball", true);
+            }
+
+            // Same engine RNG as before (RandomIntRange(0, n) = 0..n-1).
+            private static string Pick(string[] options) =>
+                options.Length == 1 ? options[0] : options[RandomIntRange(0, options.Length)];
         }
-        public static void AxischarA(this Entity player)
+
+        private static string[] Prefixed(string prefix, params string[] names)
         {
-            switch (GetMapCustom("axischar"))
-            {
-                case "opforce_air":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_russian_b");
-                    player.SetModel("mp_body_russian_military_assault_a_airborne");
-                    player.Attach("head_" + new string[] { "russian_military_aa", "russian_military_bb", "russian_military_d", "russian_military_f", "opforce_russian_air_sniper", "opforce_russian_air_sniper" }[RandomIntRange(0, 5)], "j_eyeball", true);
-                    break;
-
-                case "opforce_snow":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_russian_d");
-                    player.SetModel("mp_body_russian_military_assault_a_arctic");
-                    player.Attach("head_" + new string[] { "russian_military_aa_arctic", "russian_military_dd_arctic", "russian_military_b_arctic", "russian_military_d_arctic", "opforce_russian_arctic_sniper", "opforce_russian_arctic_sniper" }[RandomIntRange(0, 5)], "j_eyeball", true);
-                    break;
-
-                case "opforce_urban":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_russian_a");
-                    player.SetModel("mp_body_russian_military_assault_a");
-                    player.Attach("head_" + new string[] { "russian_military_aa", "russian_military_b", "russian_military_dd", "russian_military_f", "opforce_russian_urban_sniper", "opforce_russian_urban_sniper" }[RandomIntRange(0, 5)], "j_eyeball", true);
-                    break;
-
-                case "opforce_woodland":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_russian_c");
-                    player.SetModel("mp_body_russian_military_assault_a_woodland");
-                    player.Attach("head_" + new string[] { "russian_military_a", "russian_military_b", "russian_military_cc", "russian_military_e", "russian_military_e" }[RandomIntRange(0, 4)], "j_eyeball", true);
-                    break;
-
-                case "opforce_africa":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_african_militia");
-                    player.SetModel("mp_body_africa_militia_assault_a");
-                    player.Attach("head_" + new string[] { "africa_militia_a_mp", "africa_militia_b_mp", "africa_militia_c_mp", "africa_militia_d", "ghillie_africa_militia_sniper", "ghillie_africa_militia_sniper" }[RandomIntRange(0, 5)], "j_eyeball", true);
-                    break;
-
-                case "opforce_henchmen":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_henchmen");
-                    player.SetModel("mp_body_henchmen_assault_a");
-                    player.Attach("head_" + new string[] { "henchmen_a", "henchmen_aa", "henchmen_aaa", "henchmen_b", "henchmen_bb", "henchmen_bbb", "henchmen_c", "henchmen_cc", "henchmen_cc" }[RandomIntRange(0, 8)], "j_eyeball", true);
-                    break;
-            }
+            string[] result = new string[names.Length];
+            for (int i = 0; i < names.Length; i++)
+                result[i] = prefix + names[i];
+            return result;
         }
-        public static void AxischarB(this Entity player)
+
+        private static CharModel[] Faction(string viewModel, string[] heads, params string[] bodies)
         {
-            switch (GetMapCustom("axischar"))
-            {
-                case "opforce_air":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_russian_b");
-                    player.SetModel("mp_body_russian_military_shotgun_a_airborne");
-                    player.Attach("head_" + new string[] { "russian_military_aa", "russian_military_bb", "russian_military_d", "russian_military_f", "opforce_russian_air_sniper", "opforce_russian_air_sniper" }[RandomIntRange(0, 5)], "j_eyeball", true);
-                    break;
-
-                case "opforce_snow":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_russian_d");
-                    player.SetModel("mp_body_russian_military_shotgun_a_arctic");
-                    player.Attach("head_" + new string[] { "russian_military_aa_arctic", "russian_military_dd_arctic", "russian_military_b_arctic", "russian_military_d_arctic", "opforce_russian_arctic_sniper", "opforce_russian_arctic_sniper" }[RandomIntRange(0, 5)], "j_eyeball", true);
-                    break;
-
-                case "opforce_urban":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_russian_a");
-                    player.SetModel("mp_body_russian_military_shotgun_a");
-                    player.Attach("head_" + new string[] { "russian_military_aa", "russian_military_b", "russian_military_dd", "russian_military_f", "opforce_russian_urban_sniper", "opforce_russian_urban_sniper" }[RandomIntRange(0, 5)], "j_eyeball", true);
-                    break;
-
-                case "opforce_woodland":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_russian_c");
-                    player.SetModel("mp_body_russian_military_shotgun_a_woodland");
-                    player.Attach("head_" + new string[] { "russian_military_a", "russian_military_b", "russian_military_cc", "russian_military_e", "russian_military_e" }[RandomIntRange(0, 4)], "j_eyeball", true);
-                    break;
-
-                case "opforce_africa":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_african_militia");
-                    player.SetModel("mp_body_africa_militia_shotgun_b");
-                    player.Attach("head_" + new string[] { "africa_militia_a_mp", "africa_militia_b_mp", "africa_militia_c_mp", "africa_militia_d", "ghillie_africa_militia_sniper", "ghillie_africa_militia_sniper" }[RandomIntRange(0, 5)], "j_eyeball", true);
-                    break;
-
-                case "opforce_henchmen":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_henchmen");
-                    player.SetModel("mp_body_henchmen_shotgun_a");
-                    player.Attach("head_" + new string[] { "henchmen_a", "henchmen_aa", "henchmen_aaa", "henchmen_b", "henchmen_bb", "henchmen_bbb", "henchmen_c", "henchmen_cc", "henchmen_cc" }[RandomIntRange(0, 8)], "j_eyeball", true);
-                    break;
-            }
+            CharModel[] models = new CharModel[bodies.Length];
+            for (int i = 0; i < bodies.Length; i++)
+                models[i] = new CharModel(viewModel, bodies[i], heads);
+            return models;
         }
-        public static void AxischarC(this Entity player)
+
+        // Survivor skins taken from the map's axis faction (GetMapCustom("axischar")):
+        // assault, shotgun, smg, lmg, sniper (were AxischarA..E).
+        private static readonly Dictionary<string, CharModel[]> AxisFactionModels = new Dictionary<string, CharModel[]>()
         {
-            switch (GetMapCustom("axischar"))
-            {
-                case "opforce_air":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_russian_b");
-                    player.SetModel("mp_body_russian_military_smg_a_airborne");
-                    player.Attach("head_" + new string[] { "russian_military_aa", "russian_military_bb", "russian_military_d", "russian_military_f", "opforce_russian_air_sniper", "opforce_russian_air_sniper" }[RandomIntRange(0, 5)], "j_eyeball", true);
-                    break;
+            ["opforce_air"] = Faction("viewhands_russian_b",
+                Prefixed("head_", "russian_military_aa", "russian_military_bb", "russian_military_d", "russian_military_f", "opforce_russian_air_sniper"),
+                "mp_body_russian_military_assault_a_airborne", "mp_body_russian_military_shotgun_a_airborne",
+                "mp_body_russian_military_smg_a_airborne", "mp_body_russian_military_lmg_a_airborne", "mp_body_opforce_russian_air_sniper"),
 
-                case "opforce_snow":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_russian_d");
-                    player.SetModel("mp_body_russian_military_smg_a_arctic");
-                    player.Attach("head_" + new string[] { "russian_military_aa_arctic", "russian_military_dd_arctic", "russian_military_b_arctic", "russian_military_d_arctic", "opforce_russian_arctic_sniper", "opforce_russian_arctic_sniper" }[RandomIntRange(0, 5)], "j_eyeball", true);
-                    break;
+            ["opforce_snow"] = Faction("viewhands_russian_d",
+                Prefixed("head_", "russian_military_aa_arctic", "russian_military_dd_arctic", "russian_military_b_arctic", "russian_military_d_arctic", "opforce_russian_arctic_sniper"),
+                "mp_body_russian_military_assault_a_arctic", "mp_body_russian_military_shotgun_a_arctic",
+                "mp_body_russian_military_smg_a_arctic", "mp_body_russian_military_lmg_a_arctic", "mp_body_opforce_russian_arctic_sniper"),
 
-                case "opforce_urban":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_russian_a");
-                    player.SetModel("mp_body_russian_military_smg_a");
-                    player.Attach("head_" + new string[] { "russian_military_aa", "russian_military_b", "russian_military_dd", "russian_military_f", "opforce_russian_urban_sniper", "opforce_russian_urban_sniper" }[RandomIntRange(0, 5)], "j_eyeball", true);
-                    break;
+            ["opforce_urban"] = Faction("viewhands_russian_a",
+                Prefixed("head_", "russian_military_aa", "russian_military_b", "russian_military_dd", "russian_military_f", "opforce_russian_urban_sniper"),
+                "mp_body_russian_military_assault_a", "mp_body_russian_military_shotgun_a",
+                "mp_body_russian_military_smg_a", "mp_body_russian_military_lmg_a", "mp_body_opforce_russian_urban_sniper"),
 
-                case "opforce_woodland":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_russian_c");
-                    player.SetModel("mp_body_russian_military_smg_a_woodland");
-                    player.Attach("head_" + new string[] { "russian_military_a", "russian_military_b", "russian_military_cc", "russian_military_e", "russian_military_e" }[RandomIntRange(0, 4)], "j_eyeball", true);
-                    break;
+            ["opforce_woodland"] = Faction("viewhands_russian_c",
+                Prefixed("head_", "russian_military_a", "russian_military_b", "russian_military_cc", "russian_military_e"),
+                "mp_body_russian_military_assault_a_woodland", "mp_body_russian_military_shotgun_a_woodland",
+                "mp_body_russian_military_smg_a_woodland", "mp_body_russian_military_lmg_a_woodland", "mp_body_opforce_russian_woodland_sniper"),
 
-                case "opforce_africa":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_african_militia");
-                    player.SetModel("mp_body_africa_militia_smg_b");
-                    player.Attach("head_" + new string[] { "africa_militia_a_mp", "africa_militia_b_mp", "africa_militia_c_mp", "africa_militia_d", "ghillie_africa_militia_sniper", "ghillie_africa_militia_sniper" }[RandomIntRange(0, 5)], "j_eyeball", true);
-                    break;
+            ["opforce_africa"] = AfricaMilitia(),
 
-                case "opforce_henchmen":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_henchmen");
-                    player.SetModel("mp_body_henchmen_smg_a");
-                    player.Attach("head_" + new string[] { "henchmen_a", "henchmen_aa", "henchmen_aaa", "henchmen_b", "henchmen_bb", "henchmen_bbb", "henchmen_c", "henchmen_cc", "henchmen_cc" }[RandomIntRange(0, 8)], "j_eyeball", true);
-                    break;
-            }
-        }
-        public static void AxischarD(this Entity player)
+            ["opforce_henchmen"] = Faction("viewhands_henchmen",
+                Prefixed("head_", "henchmen_a", "henchmen_aa", "henchmen_aaa", "henchmen_b", "henchmen_bb", "henchmen_bbb", "henchmen_c", "henchmen_cc"),
+                "mp_body_henchmen_assault_a", "mp_body_henchmen_shotgun_a",
+                "mp_body_henchmen_smg_a", "mp_body_henchmen_lmg_a", "mp_body_opforce_henchmen_sniper"),
+        };
+
+        private static CharModel[] AfricaMilitia()
         {
-            switch (GetMapCustom("axischar"))
-            {
-                case "opforce_air":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_russian_b");
-                    player.SetModel("mp_body_russian_military_lmg_a_airborne");
-                    player.Attach("head_" + new string[] { "russian_military_aa", "russian_military_bb", "russian_military_d", "russian_military_f", "opforce_russian_air_sniper", "opforce_russian_air_sniper" }[RandomIntRange(0, 5)], "j_eyeball", true);
-                    break;
+            string[] heads = Prefixed("head_", "africa_militia_a_mp", "africa_militia_b_mp", "africa_militia_c_mp", "africa_militia_d", "ghillie_africa_militia_sniper");
+            CharModel[] models = Faction("viewhands_african_militia", heads,
+                "mp_body_africa_militia_assault_a", "mp_body_africa_militia_shotgun_b",
+                "mp_body_africa_militia_smg_b", "mp_body_africa_militia_lmg_b", "mp_body_opforce_africa_militia_sniper");
+            // The militia sniper uses the base view hands.
+            models[4] = new CharModel("viewmodel_base_viewhands", models[4].Bodies, heads);
+            return models;
+        }
 
-                case "opforce_snow":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_russian_d");
-                    player.SetModel("mp_body_russian_military_lmg_a_arctic");
-                    player.Attach("head_" + new string[] { "russian_military_aa_arctic", "russian_military_dd_arctic", "russian_military_b_arctic", "russian_military_d_arctic", "opforce_russian_arctic_sniper", "opforce_russian_arctic_sniper" }[RandomIntRange(0, 5)], "j_eyeball", true);
-                    break;
+        // Survivor skins from the map's allies faction (GetMapCustom("allieschar")):
+        // assault, shotgun, smg, lmg, sniper (were AlliescharF..J).
+        private static readonly Dictionary<string, CharModel[]> AlliesFactionModels = new Dictionary<string, CharModel[]>()
+        {
+            ["delta_multicam"] = AlliesFaction("viewhands_delta",
+                Prefixed("head_", "delta_elite_a", "delta_elite_b", "delta_elite_c", "delta_elite_d"),
+                Prefixed("mp_body_", "delta_elite_assault_ab", "delta_elite_assault_ba"),
+                "mp_body_delta_elite_shotgun_a", "mp_body_delta_elite_smg_b", "mp_body_delta_elite_lmg_b",
+                "mp_body_ally_delta_sniper", "head_ally_delta_sniper"),
 
-                case "opforce_urban":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_russian_a");
-                    player.SetModel("mp_body_russian_military_lmg_a");
-                    player.Attach("head_" + new string[] { "russian_military_aa", "russian_military_b", "russian_military_dd", "russian_military_f", "opforce_russian_urban_sniper", "opforce_russian_urban_sniper" }[RandomIntRange(0, 5)], "j_eyeball", true);
-                    break;
+            ["gign_paris"] = AlliesFaction("viewhands_sas",
+                Prefixed("head_", "gign_a", "gign_b", "gign_c", "gign_d", "gign_saber_gasmask"),
+                new[] { "mp_body_gign_paris_assault" },
+                "mp_body_gign_paris_shotgun", "mp_body_gign_paris_smg", "mp_body_gign_paris_lmg",
+                "mp_body_ally_sas_sniper", "head_ally_sas_sniper"),
 
-                case "opforce_woodland":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_russian_c");
-                    player.SetModel("mp_body_russian_military_lmg_a_woodland");
-                    player.Attach("head_" + new string[] { "russian_military_a", "russian_military_b", "russian_military_cc", "russian_military_e", "russian_military_e" }[RandomIntRange(0, 4)], "j_eyeball", true);
-                    break;
+            ["pmc_africa"] = AlliesFaction("viewhands_pmc",
+                Prefixed("head_", "pmc_africa_a", "pmc_africa_b", "pmc_africa_c", "pmc_africa_cc", "pmc_africa_d", "pmc_africa_dd", "pmc_africa_e", "pmc_africa_f", "pmc_africa_ff"),
+                new[] { "mp_body_pmc_africa_assault_a" },
+                "mp_body_pmc_africa_shotgun_a", "mp_body_pmc_africa_smg_a", "mp_body_pmc_africa_lmg_a",
+                "mp_body_ally_pmc_sniper", "head_ally_delta_sniper"),
 
-                case "opforce_africa":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_african_militia");
-                    player.SetModel("mp_body_africa_militia_lmg_b");
-                    player.Attach("head_" + new string[] { "africa_militia_a_mp", "africa_militia_b_mp", "africa_militia_c_mp", "africa_militia_d", "ghillie_africa_militia_sniper", "ghillie_africa_militia_sniper" }[RandomIntRange(0, 5)], "j_eyeball", true);
-                    break;
+            ["sas_urban"] = AlliesFaction("viewhands_sas",
+                Prefixed("head_", "sas_a", "sas_b", "sas_c"),
+                new[] { "mp_body_sas_urban_assault" },
+                "mp_body_sas_urban_shotgun", "mp_body_sas_urban_smg", "mp_body_sas_urban_lmg",
+                "mp_body_ally_sas_sniper", "head_ally_sas_sniper"),
+        };
 
-                case "opforce_henchmen":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_henchmen");
-                    player.SetModel("mp_body_henchmen_lmg_a");
-                    player.Attach("head_" + new string[] { "henchmen_a", "henchmen_aa", "henchmen_aaa", "henchmen_b", "henchmen_bb", "henchmen_bbb", "henchmen_c", "henchmen_cc", "henchmen_cc" }[RandomIntRange(0, 8)], "j_eyeball", true);
-                    break;
-            }
-        }
-        public static void AxischarE(this Entity player)
+        private static CharModel[] AlliesFaction(string viewModel, string[] heads, string[] assaultBodies,
+            string shotgun, string smg, string lmg, string sniperBody, string sniperHead)
         {
-            switch (GetMapCustom("axischar"))
+            return new[]
             {
-                case "opforce_air":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_russian_b");
-                    player.SetModel("mp_body_opforce_russian_air_sniper");
-                    player.Attach("head_" + new string[] { "russian_military_aa", "russian_military_bb", "russian_military_d", "russian_military_f", "opforce_russian_air_sniper", "opforce_russian_air_sniper" }[RandomIntRange(0, 5)], "j_eyeball", true);
-                    break;
+                new CharModel(viewModel, assaultBodies, heads),
+                new CharModel(viewModel, shotgun, heads),
+                new CharModel(viewModel, smg, heads),
+                new CharModel(viewModel, lmg, heads),
+                new CharModel(viewModel, sniperBody, sniperHead),
+            };
+        }
 
-                case "opforce_snow":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_russian_d");
-                    player.SetModel("mp_body_opforce_russian_arctic_sniper");
-                    player.Attach("head_" + new string[] { "russian_military_aa_arctic", "russian_military_dd_arctic", "russian_military_b_arctic", "russian_military_d_arctic", "opforce_russian_arctic_sniper", "opforce_russian_arctic_sniper" }[RandomIntRange(0, 5)], "j_eyeball", true);
-                    break;
+        private static void ApplyFactionModel(Entity player, Dictionary<string, CharModel[]> factions, string factionKey, int slot, string onlyFaction)
+        {
+            string faction = GetMapCustom(factionKey);
 
-                case "opforce_urban":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_russian_a");
-                    player.SetModel("mp_body_opforce_russian_urban_sniper");
-                    player.Attach("head_" + new string[] { "russian_military_aa", "russian_military_b", "russian_military_dd", "russian_military_f", "opforce_russian_urban_sniper", "opforce_russian_urban_sniper" }[RandomIntRange(0, 5)], "j_eyeball", true);
-                    break;
+            if (onlyFaction != null && faction != onlyFaction)
+                return;
 
-                case "opforce_woodland":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_russian_c");
-                    player.SetModel("mp_body_opforce_russian_woodland_sniper");
-                    player.Attach("head_" + new string[] { "russian_military_a", "russian_military_b", "russian_military_cc", "russian_military_e", "russian_military_e" }[RandomIntRange(0, 4)], "j_eyeball", true);
-                    break;
+            // Unknown faction: the model is left as it is (as the old switch statements did).
+            if (factions.TryGetValue(faction, out CharModel[] models))
+                models[slot].Apply(player);
+        }
 
-                case "opforce_africa":
-                    player.DetachAll();
-                    player.SetViewModel("viewmodel_base_viewhands");
-                    player.SetModel("mp_body_opforce_africa_militia_sniper");
-                    player.Attach("head_" + new string[] { "africa_militia_a_mp", "africa_militia_b_mp", "africa_militia_c_mp", "africa_militia_d", "ghillie_africa_militia_sniper", "ghillie_africa_militia_sniper" }[RandomIntRange(0, 5)], "j_eyeball", true);
-                    break;
+        /// <summary>
+        /// Random survivor skin: one of 5 axis-faction skins, 5 allies-faction skins or a juggernaut.
+        /// On mp_carbon only PMC / Africa militia skins and the juggernauts are used: the allies
+        /// sniper (Delta head) is not loaded there.
+        /// Returns true when a juggernaut skin was chosen.
+        /// </summary>
+        public static bool ApplyRandomSurvivorModel(this Entity player, bool carbon)
+        {
+            // 0..4 axis faction, 5..9 allies faction, 10 juggernaut (opforce), 11 juggernaut (ally).
+            int choice = carbon
+                ? new[] { 0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11 }[Random.Next(11)]
+                : Random.Next(12);
 
-                case "opforce_henchmen":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_henchmen");
-                    player.SetModel("mp_body_opforce_henchmen_sniper");
-                    player.Attach("head_" + new string[] { "henchmen_a", "henchmen_aa", "henchmen_aaa", "henchmen_b", "henchmen_bb", "henchmen_bbb", "henchmen_c", "henchmen_cc", "henchmen_cc" }[RandomIntRange(0, 8)], "j_eyeball", true);
-                    break;
-            }
-        }
-        public static void AlliescharF(this Entity player)
-        {
-            switch (GetMapCustom("allieschar"))
+            if (choice < 5)
             {
-                case "delta_multicam":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_delta");
-                    player.SetModel("mp_body_" + new string[] { "delta_elite_assault_ab", "delta_elite_assault_ba", "delta_elite_assault_ba" }[RandomIntRange(0, 2)]);
-                    player.Attach("head_" + new string[] { "delta_elite_a", "delta_elite_b", "delta_elite_c", "delta_elite_d", "delta_elite_d" }[RandomIntRange(0, 4)], "j_eyeball", true);
-                    break;
+                ApplyFactionModel(player, AxisFactionModels, "axischar", choice, carbon ? "opforce_africa" : null);
+                return false;
+            }
 
-                case "gign_paris":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_sas");
-                    player.SetModel("mp_body_gign_paris_assault");
-                    player.Attach("head_" + new string[] { "gign_a", "gign_b", "gign_c", "gign_d", "gign_saber_gasmask", "gign_saber_gasmask" }[RandomIntRange(0, 5)], "j_eyeball", true);
-                    break;
+            if (choice < 10)
+            {
+                ApplyFactionModel(player, AlliesFactionModels, "allieschar", choice - 5, carbon ? "pmc_africa" : null);
+                return false;
+            }
 
-                case "pmc_africa":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_pmc");
-                    player.SetModel("mp_body_pmc_africa_assault_a");
-                    player.Attach("head_" + new string[] { "pmc_africa_a", "pmc_africa_b", "pmc_africa_c", "pmc_africa_cc", "pmc_africa_d", "pmc_africa_dd", "pmc_africa_e", "pmc_africa_f", "pmc_africa_ff", "pmc_africa_ff" }[RandomIntRange(0, 9)], "j_eyeball", true);
-                    break;
+            if (choice == 10)
+                player.JuggOpforce();
+            else
+                player.JuggAlly();
 
-                case "sas_urban":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_sas");
-                    player.SetModel("mp_body_sas_urban_assault");
-                    player.Attach("head_" + new string[] { "sas_a", "sas_b", "sas_c", "sas_c" }[RandomIntRange(0, 3)], "j_eyeball", true);
-                    break;
-            }
+            return true;
         }
-        public static void AlliescharG(this Entity player)
-        {
-            switch (GetMapCustom("allieschar"))
-            {
-                case "delta_multicam":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_delta");
-                    player.SetModel("mp_body_delta_elite_shotgun_a");
-                    player.Attach("head_" + new string[] { "delta_elite_a", "delta_elite_b", "delta_elite_c", "delta_elite_d", "delta_elite_d" }[RandomIntRange(0, 4)], "j_eyeball", true);
-                    break;
 
-                case "gign_paris":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_sas");
-                    player.SetModel("mp_body_gign_paris_shotgun");
-                    player.Attach("head_" + new string[] { "gign_a", "gign_b", "gign_c", "gign_d", "gign_saber_gasmask", "gign_saber_gasmask" }[RandomIntRange(0, 5)], "j_eyeball", true);
-                    break;
+        private static readonly Random Random = new Random();
 
-                case "pmc_africa":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_pmc");
-                    player.SetModel("mp_body_pmc_africa_shotgun_a");
-                    player.Attach("head_" + new string[] { "pmc_africa_a", "pmc_africa_b", "pmc_africa_c", "pmc_africa_cc", "pmc_africa_d", "pmc_africa_dd", "pmc_africa_e", "pmc_africa_f", "pmc_africa_ff", "pmc_africa_ff" }[RandomIntRange(0, 9)], "j_eyeball", true);
-                    break;
-
-                case "sas_urban":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_sas");
-                    player.SetModel("mp_body_sas_urban_shotgun");
-                    player.Attach("head_" + new string[] { "sas_a", "sas_b", "sas_c", "sas_c" }[RandomIntRange(0, 3)], "j_eyeball", true);
-                    break;
-            }
-        }
-        public static void AlliescharH(this Entity player)
-        {
-            switch (GetMapCustom("allieschar"))
-            {
-                case "delta_multicam":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_delta");
-                    player.SetModel("mp_body_delta_elite_smg_b");
-                    player.Attach("head_" + new string[] { "delta_elite_a", "delta_elite_b", "delta_elite_c", "delta_elite_d", "delta_elite_d" }[RandomIntRange(0, 4)], "j_eyeball", true);
-                    break;
-
-                case "gign_paris":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_sas");
-                    player.SetModel("mp_body_gign_paris_smg");
-                    player.Attach("head_" + new string[] { "gign_a", "gign_b", "gign_c", "gign_d", "gign_saber_gasmask", "gign_saber_gasmask" }[RandomIntRange(0, 5)], "j_eyeball", true);
-                    break;
-
-                case "pmc_africa":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_pmc");
-                    player.SetModel("mp_body_pmc_africa_smg_a");
-                    player.Attach("head_" + new string[] { "pmc_africa_a", "pmc_africa_b", "pmc_africa_c", "pmc_africa_cc", "pmc_africa_d", "pmc_africa_dd", "pmc_africa_e", "pmc_africa_f", "pmc_africa_ff", "pmc_africa_ff" }[RandomIntRange(0, 9)], "j_eyeball", true);
-                    break;
-
-                case "sas_urban":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_sas");
-                    player.SetModel("mp_body_sas_urban_smg");
-                    player.Attach("head_" + new string[] { "sas_a", "sas_b", "sas_c", "sas_c" }[RandomIntRange(0, 3)], "j_eyeball", true);
-                    break;
-            }
-        }
-        public static void AlliescharI(this Entity player)
-        {
-            switch (GetMapCustom("allieschar"))
-            {
-                case "delta_multicam":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_delta");
-                    player.SetModel("mp_body_delta_elite_lmg_b");
-                    player.Attach("head_" + new string[] { "delta_elite_a", "delta_elite_b", "delta_elite_c", "delta_elite_d", "delta_elite_d" }[RandomIntRange(0, 4)], "j_eyeball", true);
-                    break;
-
-                case "gign_paris":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_sas");
-                    player.SetModel("mp_body_gign_paris_lmg");
-                    player.Attach("head_" + new string[] { "gign_a", "gign_b", "gign_c", "gign_d", "gign_saber_gasmask", "gign_saber_gasmask" }[RandomIntRange(0, 5)], "j_eyeball", true);
-                    break;
-
-                case "pmc_africa":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_pmc");
-                    player.SetModel("mp_body_pmc_africa_lmg_a");
-                    player.Attach("head_" + new string[] { "pmc_africa_a", "pmc_africa_b", "pmc_africa_c", "pmc_africa_cc", "pmc_africa_d", "pmc_africa_dd", "pmc_africa_e", "pmc_africa_f", "pmc_africa_ff", "pmc_africa_ff" }[RandomIntRange(0, 9)], "j_eyeball", true);
-                    break;
-
-                case "sas_urban":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_sas");
-                    player.SetModel("mp_body_sas_urban_lmg");
-                    player.Attach("head_" + new string[] { "sas_a", "sas_b", "sas_c", "sas_c" }[RandomIntRange(0, 3)], "j_eyeball", true);
-                    break;
-            }
-        }
-        public static void AlliescharJ(this Entity player)
-        {
-            switch (GetMapCustom("allieschar"))
-            {
-                case "delta_multicam":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_delta");
-                    player.SetModel("mp_body_ally_delta_sniper");
-                    player.Attach("head_ally_delta_sniper", "j_eyeball", true);
-                    break;
-
-                case "gign_paris":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_sas");
-                    player.SetModel("mp_body_ally_sas_sniper");
-                    player.Attach("head_ally_sas_sniper", "j_eyeball", true);
-                    break;
-
-                case "pmc_africa":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_pmc");
-                    player.SetModel("mp_body_ally_pmc_sniper");
-                    player.Attach("head_ally_delta_sniper", "j_eyeball", true);
-                    break;
-
-                case "sas_urban":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_sas");
-                    player.SetModel("mp_body_ally_sas_sniper");
-                    player.Attach("head_ally_sas_sniper", "j_eyeball", true);
-                    break;
-            }
-        }
-        public static void CarbonA(this Entity player)
-        {
-            switch (GetMapCustom("axischar"))
-            {
-                case "opforce_africa":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_african_militia");
-                    player.SetModel("mp_body_africa_militia_assault_a");
-                    player.Attach("head_" + new string[] { "africa_militia_a_mp", "africa_militia_b_mp", "africa_militia_c_mp", "africa_militia_d", "ghillie_africa_militia_sniper", "ghillie_africa_militia_sniper" }[RandomIntRange(0, 5)], "j_eyeball", true);
-                    break;
-            }
-        }
-        public static void CarbonB(this Entity player)
-        {
-            switch (GetMapCustom("axischar"))
-            {
-                case "opforce_africa":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_african_militia");
-                    player.SetModel("mp_body_africa_militia_shotgun_b");
-                    player.Attach("head_" + new string[] { "africa_militia_a_mp", "africa_militia_b_mp", "africa_militia_c_mp", "africa_militia_d", "ghillie_africa_militia_sniper", "ghillie_africa_militia_sniper" }[RandomIntRange(0, 5)], "j_eyeball", true);
-                    break;
-            }
-        }
-        public static void CarbonC(this Entity player)
-        {
-            switch (GetMapCustom("axischar"))
-            {
-                case "opforce_africa":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_african_militia");
-                    player.SetModel("mp_body_africa_militia_smg_b");
-                    player.Attach("head_" + new string[] { "africa_militia_a_mp", "africa_militia_b_mp", "africa_militia_c_mp", "africa_militia_d", "ghillie_africa_militia_sniper", "ghillie_africa_militia_sniper" }[RandomIntRange(0, 5)], "j_eyeball", true);
-                    break;
-            }
-        }
-        public static void CarbonD(this Entity player)
-        {
-            switch (GetMapCustom("axischar"))
-            {
-                case "opforce_africa":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_african_militia");
-                    player.SetModel("mp_body_africa_militia_lmg_b");
-                    player.Attach("head_" + new string[] { "africa_militia_a_mp", "africa_militia_b_mp", "africa_militia_c_mp", "africa_militia_d", "ghillie_africa_militia_sniper", "ghillie_africa_militia_sniper" }[RandomIntRange(0, 5)], "j_eyeball", true);
-                    break;
-            }
-        }
-        public static void CarbonE(this Entity player)
-        {
-            switch (GetMapCustom("axischar"))
-            {
-                case "opforce_africa":
-                    player.DetachAll();
-                    player.SetViewModel("viewmodel_base_viewhands");
-                    player.SetModel("mp_body_opforce_africa_militia_sniper");
-                    player.Attach("head_" + new string[] { "africa_militia_a_mp", "africa_militia_b_mp", "africa_militia_c_mp", "africa_militia_d", "ghillie_africa_militia_sniper", "ghillie_africa_militia_sniper" }[RandomIntRange(0, 5)], "j_eyeball", true);
-                    break;
-            }
-        }
-        public static void CarbonF(this Entity player)
-        {
-            switch (GetMapCustom("allieschar"))
-            {
-                case "pmc_africa":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_pmc");
-                    player.SetModel("mp_body_pmc_africa_assault_a");
-                    player.Attach("head_" + new string[] { "pmc_africa_a", "pmc_africa_b", "pmc_africa_c", "pmc_africa_cc", "pmc_africa_d", "pmc_africa_dd", "pmc_africa_e", "pmc_africa_f", "pmc_africa_ff", "pmc_africa_ff" }[RandomIntRange(0, 9)], "j_eyeball", true);
-                    break;
-            }
-        }
-        public static void CarbonG(this Entity player)
-        {
-            switch (GetMapCustom("allieschar"))
-            {
-                case "pmc_africa":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_pmc");
-                    player.SetModel("mp_body_pmc_africa_shotgun_a");
-                    player.Attach("head_" + new string[] { "pmc_africa_a", "pmc_africa_b", "pmc_africa_c", "pmc_africa_cc", "pmc_africa_d", "pmc_africa_dd", "pmc_africa_e", "pmc_africa_f", "pmc_africa_ff", "pmc_africa_ff" }[RandomIntRange(0, 9)], "j_eyeball", true);
-                    break;
-            }
-        }
-        public static void CarbonH(this Entity player)
-        {
-            switch (GetMapCustom("allieschar"))
-            {
-                case "pmc_africa":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_pmc");
-                    player.SetModel("mp_body_pmc_africa_smg_a");
-                    player.Attach("head_" + new string[] { "pmc_africa_a", "pmc_africa_b", "pmc_africa_c", "pmc_africa_cc", "pmc_africa_d", "pmc_africa_dd", "pmc_africa_e", "pmc_africa_f", "pmc_africa_ff", "pmc_africa_ff" }[RandomIntRange(0, 9)], "j_eyeball", true);
-                    break;
-            }
-        }
-        public static void CarbonI(this Entity player)
-        {
-            switch (GetMapCustom("allieschar"))
-            {
-                case "pmc_africa":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_pmc");
-                    player.SetModel("mp_body_pmc_africa_lmg_a");
-                    player.Attach("head_" + new string[] { "pmc_africa_a", "pmc_africa_b", "pmc_africa_c", "pmc_africa_cc", "pmc_africa_d", "pmc_africa_dd", "pmc_africa_e", "pmc_africa_f", "pmc_africa_ff", "pmc_africa_ff" }[RandomIntRange(0, 9)], "j_eyeball", true);
-                    break;
-            }
-        }
-        public static void CarbonJ(this Entity player)
-        {
-            switch (GetMapCustom("allieschar"))
-            {
-                case "pmc_africa":
-                    player.DetachAll();
-                    player.SetViewModel("viewhands_pmc");
-                    player.SetModel("mp_body_ally_pmc_sniper");
-                    player.Attach("head_ally_delta_sniper", "j_eyeball", true);
-                    break;
-            }
-        }
-        public static void CarbonK(this Entity player)
-        {
-            switch (GetMapCustom("allieschar"))
-            {
-                case "pmc_africa":
-                    player.SetViewModel("viewhands_henchmen");
-                    player.SetModel("mp_body_henchmen_assault_" + new string[] { "a", "b", "c", "d", "d" }[RandomIntRange(0, 4)]);
-                    break;
-            }
-        }
-        public static void CarbonL(this Entity player)
-        {
-            switch (GetMapCustom("allieschar"))
-            {
-                case "pmc_africa":
-                    player.SetViewModel("viewhands_henchmen");
-                    player.SetModel("mp_body_henchmen_lmg_" + new string[] { "a", "b", "b" }[RandomIntRange(0, 2)]);
-                    break;
-            }
-        }
-        public static void CarbonM(this Entity player)
-        {
-            switch (GetMapCustom("allieschar"))
-            {
-                case "pmc_africa":
-                    player.SetViewModel("viewhands_henchmen");
-                    player.SetModel("mp_body_henchmen_shotgun_" + new string[] { "a", "b", "b" }[RandomIntRange(0, 2)]);
-                    break;
-            }
-        }
-        public static void CarbonN(this Entity player)
-        {
-            switch (GetMapCustom("allieschar"))
-            {
-                case "pmc_africa":
-                    player.SetViewModel("viewhands_henchmen");
-                    player.SetModel("mp_body_henchmen_smg_" + new string[] { "a", "b", "b" }[RandomIntRange(0, 2)]);
-                    break;
-            }
-        }
-        public static void CarbonO(this Entity player)
-        {
-            switch (GetMapCustom("allieschar"))
-            {
-                case "pmc_africa":
-                    player.SetViewModel("viewhands_henchmen");
-                    player.SetModel("mp_body_opforce_henchmen_sniper");
-                    break;
-            }
-        }
-        public static void CarbonP(this Entity player)
-        {
-            switch (GetMapCustom("allieschar"))
-            {
-                case "pmc_africa":
-                    player.SetViewModel("viewhands_sas");
-                    player.SetModel("mp_body_sas_urban_assault");
-                    break;
-            }
-        }
-        public static void CarbonQ(this Entity player)
-        {
-            switch (GetMapCustom("allieschar"))
-            {
-                case "pmc_africa":
-                    player.SetViewModel("viewhands_sas");
-                    player.SetModel("mp_body_sas_urban_lmg");
-                    break;
-            }
-        }
-        public static void CarbonR(this Entity player)
-        {
-            switch (GetMapCustom("allieschar"))
-            {
-                case "pmc_africa":
-                    player.SetViewModel("viewhands_sas");
-                    player.SetModel("mp_body_sas_urban_shotgun");
-                    break;
-            }
-        }
-        public static void CarbonS(this Entity player)
-        {
-            switch (GetMapCustom("allieschar"))
-            {
-                case "pmc_africa":
-                    player.SetViewModel("viewhands_sas");
-                    player.SetModel("mp_body_sas_urban_smg");
-                    break;
-            }
-        }
         public static void Weapon(this Entity player)
         {
             string weaponP = GenerateRandomWeapon(RifleType.ShotGun); //Pistol

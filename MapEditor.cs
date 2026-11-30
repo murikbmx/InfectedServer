@@ -1,65 +1,393 @@
-﻿using InfinityScript;
-using static InfinityScript.GSCFunctions;
-using InfectedServer;
-using System;
+﻿using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
-using System.Text;
+using InfinityScript;
+using InfectedServer;
+using static InfinityScript.GSCFunctions;
 
 namespace INF
 {
+    /// <summary>
+    /// In-game map editor. Admins (scripts\infected_admins.txt, by GUID) or anyone with the
+    /// password from scripts\maps_edit\admins.txt log in with "!mapedit [password]" and place
+    /// objects with "!command"; they are appended to scripts\maps_edit\maps\&lt;map&gt;.txt and
+    /// spawned from that file on the next map load.
+    ///
+    /// File format (unchanged): "key: (x,y,z) ; (x,y,z)" - for one-point objects the second
+    /// vector is the angles (0,yaw,0), for two-point objects it is the end point.
+    /// </summary>
     public class MapEditor : BaseScript
     {
+        private const string BaseDir = "scripts\\maps_edit";
+        private const string PasswordFile = BaseDir + "\\admins.txt";
+        private const string MapsDir = BaseDir + "\\maps\\";
 
-        private static string anaDizin = "scripts\\maps_edit";
+        private const string LoginField = "mapedit_login";
 
-        private static string editorDosyasiDizin = anaDizin + "\\admins.txt";
+        private static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
 
-        private static string klasörDizin = anaDizin + "\\maps\\";
+        public static string MapName;
 
-        public static string mapAdi;
+        private static string _password;
 
-        public static string sifre;
-
-        private bool creating = false;
-
-        private float startx;
-
-        private float starty;
-
-        private float startz;
-
-        private float endx;
-
-        private float endy;
-
-        private float endz;
-
-        private Entity _airdropCollision;
+        private readonly Entity _airdropCollision;
 
         // Entities spawned by the editor. The engine has 2048 entities in total (map, players,
         // killstreaks included); big walls/floors spawn one entity per 30-55 units and used to
         // run into "G_Spawn: no free entities". Past the limit, spawns are skipped.
-        private const int MaxEditorEntities = 700;
+        private readonly int _maxEditorEntities = InfectedConfig.MaxEditorEntities;
         private int _spawnedEntities;
+        private bool _limitReported;
 
-        // loadfx only works while the level initializes; the editor loaded effects 2 s later
-        // from editYukle. All effects are loaded here, in the constructor, and reused.
+        // loadfx only works while the level initializes: all effects are loaded in the
+        // constructor and reused.
         private readonly Dictionary<string, int> _fx = new Dictionary<string, int>();
-        private static readonly string[] EditorFx =
+
+        // Two-point commands: the first use stores the start point, the second writes the object.
+        // Shared by all editors, as before.
+        private bool _creating;
+        private Vector3 _start;
+
+        private readonly List<Teleporter> _teleporters = new List<Teleporter>();
+
+        private sealed class Teleporter
         {
-            "misc/flare_ambient",
-            "misc/flare_ambient_green",
-            "smoke/chimney_smoke_large_mp",
-            "dust/room_dust_200_z150_mp",
-            "fire/firelp_med_pm",
-            "smoke/thin_black_smoke_s_fast",
+            public Vector3 Enter;
+            public Vector3 Exit;
+        }
+
+        private enum InputKind
+        {
+            /// <summary>Player position and yaw.</summary>
+            Point,
+
+            /// <summary>Start and end position (command used twice).</summary>
+            TwoPoints,
+        }
+
+        /// <summary>One editor object: chat command, key in the map file, how it is spawned.</summary>
+        private sealed class EditItem
+        {
+            public string Command;
+            public string Key;
+            public InputKind Input;
+            public string[] Maps;                    // maps where the command may be used; empty = all
+            public Action<Vector3, Vector3> Build;   // null = only written to the file (never loaded)
+        }
+
+        private readonly Dictionary<string, EditItem> _byCommand = new Dictionary<string, EditItem>();
+        private readonly Dictionary<string, EditItem> _byKey = new Dictionary<string, EditItem>();
+
+        public MapEditor()
+        {
+            MapName = GetDvar("mapname");
+            PreCacheShader("cardicon_cod4");
+            PreCacheShader("cardicon_biohazard");
+            PrecacheModelIfSet(GetAlliesFlagModel(MapName));
+            PrecacheModelIfSet(GetContainerModel(MapName));
+            PrecacheModelIfSet(GetTrashContainerModel(MapName));
+            PrecacheModelIfSet(GetBusModel(MapName));
+
+            foreach (string fx in new[] { "misc/flare_ambient", "misc/flare_ambient_green", "fire/firelp_med_pm", "smoke/thin_black_smoke_s_fast" })
+                Fx(fx);
+
+            // Was an unconditional entity.GetField: NRE in the constructor on maps without a
+            // care package, and the whole editor silently didn't load.
+            Entity carePackage = GetEnt("care_package", "targetname");
+            if (carePackage != null)
+                _airdropCollision = GetEnt(carePackage.Target, "targetname");
+
+            RegisterItems();
+            LoadPassword();
+
+            AfterDelay(2000, () =>
+            {
+                Print("");
+                Print("Map Name = " + MapName);
+                Print("Password For Map Edit: see " + PasswordFile + " (admins from " + Admins.FilePath + " need none)");
+                Print("For login : !mapedit [password]");
+                Print("For changing password & check edits go to " + BaseDir);
+                Print("For using commands : !commandname");
+                Print("<< Common Commands >>");
+                Print("<<-- wall,hwall,hramp,tp,htp,tacred,tacgreen,hf,c_inf -->>");
+                Print("<< Special Commands >>");
+                Print("<< pipe,hardboard -- Carbon >>");
+                Print("<< wood,wb -- Baakara >>");
+                Print("<< blackOver,windTower,chairQad,pipe0 -- Hardhat >>");
+                Print("<< car1,car2,car3,car4,elek,bar,flame,smoke, -- Interchange >>");
+                Print("<< grass1,grass2,grass3 -- Seatown >>");
+                Print("<< l1,lg1,lg2,lg3 -- Lockdown >>");
+                Print("<< wb0,tow0,wb1 -- Underground >>");
+                Print("<< aw,metal,crate, -- Bootleg >>");
+                LoadMapFile(MapName);
+                Print("");
+            });
+
+            // One timer for all teleporters (was one per teleporter).
+            OnInterval(100, () =>
+            {
+                foreach (Teleporter tp in _teleporters)
+                {
+                    foreach (Entity player in Players)
+                    {
+                        if (player.IsPlayer && player.Origin.DistanceTo(tp.Enter) <= 50f)
+                            player.SetOrigin(tp.Exit);
+                    }
+                }
+
+                return true;
+            });
+        }
+
+        // ------------------------------------------------------------------------------------
+        // Object table
+        // ------------------------------------------------------------------------------------
+
+        private void Add(string command, string key, InputKind input, Action<Vector3, Vector3> build, params string[] maps)
+        {
+            EditItem item = new EditItem { Command = command, Key = key, Input = input, Build = build, Maps = maps };
+            _byCommand[command] = item;
+            _byKey[key] = item;
+        }
+
+        /// <summary>Static model at a point: spawn script_model, set model and angles.</summary>
+        private void Model(string command, string model, params string[] maps) =>
+            Add(command, command, InputKind.Point, (origin, angles) => SpawnModel(origin, angles, model, false), maps);
+
+        /// <summary>Model with the care package collision (players can stand on it).</summary>
+        private void SolidModel(string command, string model, params string[] maps) =>
+            Add(command, command, InputKind.Point, (origin, angles) => SpawnModel(origin, angles, model, true), maps);
+
+        private void RegisterItems()
+        {
+            // --- Two-point structures -------------------------------------------------------
+            // Line of solid pieces from end to start, one per "step" units.
+            Add("vitrina", "vitrina", InputKind.TwoPoints, (s, e) => BuildLine(s, e, 70, a => a, "storefront_awning01"), "mp_alpha");
+            Add("hpipe", "hpipe", InputKind.TwoPoints, (s, e) => BuildLine(s, e, 70, a => a, null));
+            Add("pipeTer", "pipeTer", InputKind.TwoPoints, (s, e) => BuildLine(s, e, 70, a => a, "com_pipe_4x96_gas"), "mp_terminal_cls");
+            Add("pipe", "pipe", InputKind.TwoPoints, (s, e) => BuildLine(s, e, 70, a => a, "com_pipe_8x128_metal_rusted"), "mp_carbon");
+            Add("pipe0", "pipe0", InputKind.TwoPoints, (s, e) => BuildLine(s, e, 60, a => a, "com_pipe_4x256_single_metal"), "mp_hardhat");
+            Add("wood", "wood", InputKind.TwoPoints, (s, e) => BuildLine(s, e, 70, a => new Vector3(a.X, a.Y, 90f), "wood_plank1"), "mp_mogadishu");
+            // Invisible ramp: start = top, end = bottom.
+            Add("hramp", "hramp", InputKind.TwoPoints, (s, e) => BuildLine(s, e, 30, a => new Vector3(a.Z, a.Y + 90f, a.X), null));
+
+            // Vertical walls.
+            Add("wall", "wall", InputKind.TwoPoints, (s, e) => BuildWall(s, e, "com_plasticcase_trap_friendly"));
+            Add("wall2", "wall2", InputKind.TwoPoints, (s, e) => BuildWall(s, e, "com_pallet_2"));
+            Add("hwall", "hwall", InputKind.TwoPoints, (s, e) => BuildWall(s, e, null));
+
+            // Horizontal floors between two corners.
+            Add("hf", "hf", InputKind.TwoPoints, (s, e) => BuildFloor(s, e, 50f, 30f, new Vector3(0, 0, 0), null));
+            Add("hardboard", "hardboard", InputKind.TwoPoints, (s, e) => BuildFloor(s, e, 95f, 45.711f, new Vector3(0, 0, 90f), "ch_corkboard_woodtrim_4x8"), "mp_carbon");
+
+            // Teleporters: enter -> exit.
+            Add("tp", "tp", InputKind.TwoPoints, (s, e) => BuildTeleporter(s, e, "weapon_light_stick_tactical_bombsquad", "mil_emergency_flare_mp", true, true));
+            Add("htp", "htp", InputKind.TwoPoints, (s, e) => BuildTeleporter(s, e, "weapon_scavenger_grenadebag", null, false, false));
+            Add("tpp", "tpp", InputKind.TwoPoints, (s, e) => BuildTeleporter(s, e, GetAlliesFlagModel(MapName), null, false, true));
+            Add("htpPl", "htpPl", InputKind.TwoPoints, (s, e) => BuildTeleporter(s, e, null, null, false, false));
+
+            // Written to the file but never loaded (as before).
+            Add("flb", "flb", InputKind.TwoPoints, null);
+
+            // --- Effects and map icons ------------------------------------------------------
+            Add("tacred", "tacred", InputKind.Point, (o, a) => SpawnEffect(o, "misc/flare_ambient"));
+            Add("tacgreen", "tacgreen", InputKind.Point, (o, a) => SpawnEffect(o, "misc/flare_ambient_green"));
+            Add("flame", "flame", InputKind.Point, (o, a) => SpawnEffect(o, "fire/firelp_med_pm"), "mp_interchange");
+            Add("smoke", "smoke", InputKind.Point, (o, a) => SpawnEffect(o, "smoke/thin_black_smoke_s_fast"), "mp_interchange");
+            Add("c_inf", "c_inf", InputKind.Point, (o, a) => AddObjective(o, "cardicon_biohazard"));
+            Add("turret", "turret", InputKind.Point, SpawnMinigunTurret);
+            Add("a", "a", InputKind.Point, null);
+
+            // --- Solid single models (care package collision) --------------------------------
+            SolidModel("one", "com_plasticcase_friendly");
+            SolidModel("oneGreen", "com_plasticcase_beige_big");
+            SolidModel("hone", null);
+            SolidModel("pharmacy", "paris_chase_pharmacie_sign_01");
+            SolidModel("crater", "com_pallet_2");
+            SolidModel("cratev", "com_pallet");
+
+            // --- Plain models ---------------------------------------------------------------
+            // A model the map doesn't load is a script error, so most of them can only be
+            // placed on their map.
+            Model("cratev1", "com_pallet");
+            Model("airCond3", "com_ex_airconditioner");
+            Model("ac130", "vehicle_ac130_coop");
+            Model("crater1", "com_pallet_2_snow");
+            Model("truckRad", "vehicle_bm21_mobile_bed_castle_destructible");
+            Model("craterBoot", "com_pallet_2");
+            Model("tire", "bc_military_tire04_big");
+            Model("bus", GetBusModel(MapName));
+            Model("Container", GetContainerModel(MapName));
+            Model("trashCont", GetTrashContainerModel(MapName));
+
+            Model("wt", "com_water_tank2", "mp_mogadishu");
+            Model("wts", "com_water_tank2_stand", "mp_mogadishu");
+            Model("wb", "afr_corrugated_metal8x8", "mp_mogadishu");
+            Model("wbB", "afr_corrugated_metal2x8", "mp_mogadishu");
+            Model("trees", "foliage_cod5_tree_jungle_03_animated", "mp_bravo");
+            Model("palm", "pb_front_gate", "mp_bravo");
+            Model("roofBra", "afr_village_wood_support_02", "mp_bravo");
+            Model("airCond", "ny_rooftop_ac_unit", "mp_seatown");
+            Model("airCond2", "berlin_roof_ventbox", "mp_seatown");
+            Model("grass1", "pipes_metal_vert_128_brick_blue01", "mp_seatown");
+            Model("grass2", "foliage_afr_grass_tallcluster_01a", "mp_seatown");
+            Model("grass3", "foliage_grass_flowerplants_squareclump", "mp_seatown");
+            Model("palmSea", "foliage_afr_tree_asipalm_01a", "mp_seatown");
+            Model("Mattress", "mil_bunker_bed_mattress", "mp_seatown");
+            Model("barrierLam", "com_barrier_tall1", "mp_lambeth");
+            Model("propaneLam", "com_propane_tank02", "mp_lambeth");
+            Model("truckLam", "lam_vehicle_bm21_mobile_cover_dstry_static", "mp_lambeth");
+            Model("naves", "me_corrugated_metal4x4", "mp_lambeth");
+            Model("crate64Rad", "ch_crate64x64", "mp_radar");
+            Model("ladderRad", "com_water_tank1_ladder", "mp_radar");
+            Model("ladderDom", "com_steel_ladder2", "mp_dome");
+            Model("pipeDome", "com_pipe_8x96_gas", "mp_dome");
+            Model("fitDome", "com_pipe_8_fit_gas", "mp_dome");
+            Model("lampPar", "paris_street_lamp_freestanding_03", "mp_paris");
+            Model("tarpRes", "paris_awning_10", "mp_paris");
+            Model("lampPl", "berlin_lamp_post_sidewalk_01", "mp_plaza2");
+            Model("truckPl", "vehicle_bm21_mobile_cover_under_static", "mp_plaza2");
+            Model("truckPl1", "vehicle_uk_delivery_truck_static", "mp_plaza2");
+            Model("treeUnd", "ug_oak_tree", "mp_underground");
+            Model("wb0", "ug_crate_48x64", "mp_underground");
+            Model("tow0", "ug_machinery_cellphone_tower", "mp_underground");
+            Model("fenceUnd", "fence_metal_fancy_01", "mp_underground");
+            Model("fenceUnd1", "payback_sstorm_fence_chainlink", "mp_underground");
+            Model("fenceUnd2", "ny_barrier_pedestrian_01", "mp_underground");
+            Model("metallAw", "berlin_hotel_metalawning_03", "mp_italy");
+            Model("blackOver", "ny_manhattan_building_wall_05_top", "mp_overwatch");
+            Model("windTower", "qad_vista_windtower_02a", "mp_qadeem");
+            Model("chairQad", "dub_restaurant_chair_01", "mp_qadeem");
+            Model("boatMog", "vehicle_pb_pmc_patrolboat", "mp_mogadishu", "mp_hardhat");
+            Model("littleBoatMog", "com_boat_fishing_1", "mp_mogadishu", "mp_hardhat");
+            Model("BTR", "vehicle_stryker_config2_static", "mp_interchange", "mp_hardhat");
+            Model("balka", "com_pipe_8x64_single_metal_capped_dull", "mp_hardhat");
+            Model("fenceHard", "plastic_fence_528x88", "mp_hardhat");
+            Model("parash", "hanging_dead_paratrooper01", "mp_overwatch", "mp_hardhat");
+            Model("roofVl", "afr_shanty_roof_01", "mp_village");
+            Model("wallVl", "afr_twig_fence_02c", "mp_village");
+            Model("truckVl", "vehicle_bm21_cover_destructible_dusty", "mp_village", "mp_alpha");
+            Model("barrierRest", "bc_hesco_barrier_med", "mp_restrepo_ss");
+            Model("bodies", "alpha_hanging_civs", "mp_alpha");
+            Model("lampPost", "com_wall_streetlamppost", "mp_alpha");
+            Model("tarpAlgr", "prague_awning02", "mp_alpha");
+            Model("lg3", "foliage_grass_128_square", "mp_alpha");
+            Model("tarpAlred", "prague_awning01_burgundy", "mp_alpha", "mp_underground");
+            Model("katusha", "vehicle_prk_sa6_static_woodland", "mp_park");
+            Model("trailerPark", "russian_s400_triumf_trailer", "mp_park");
+            Model("trailerParkMis", "prk_sign_bulletholes", "mp_park");
+            Model("tarpDown", "berlin_hotel_metalawning_01", "mp_exchange");
+            Model("truckInt", "vehicle_firetruck", "mp_interchange");
+            Model("pipeInt", "com_pipe_8x128_metal_rusted", "mp_interchange");
+            Model("pipeCar", "com_pipe_8x128_metal_rusted", "mp_carbon");
+            Model("truckNo", "vehicle_bm21_cover_destructible", "mp_nola");
+            Model("trailerNo", "nol_s400_triumf_trailer_low_spec", "mp_nola");
+            Model("trailerNoMis", "nol_s400_triumf_missile_low_spec", "mp_nola");
+            Model("barrelWh", "com_barrel_white_rust", "mp_nola");
+            Model("trap", "machinery_stairs_moveable_large", "mp_terminal_cls");
+            Model("boatAgr", "com_boat_fishing_1", "mp_aground_ss");
+            Model("YelbusBurn", "vehicle_berlin_bus_static_open", "mp_burn_ss");
+            Model("aw", "paris_awning_02", "mp_bootleg");
+            Model("metal", "intro_props_signs_25", "mp_bootleg");
+            Model("crate", "ch_crate48x64", "mp_bootleg");
+
+            // Commands whose file key differs from the command.
+            Add("elek", "inter_el", InputKind.Point, (o, a) => SpawnModel(o, a, "com_powerline_tower", false), "mp_interchange");
+            Add("bar", "inter_bar", InputKind.Point, (o, a) => SpawnModel(o, a, "com_barrier_tall1", false), "mp_interchange");
+        }
+
+        // ------------------------------------------------------------------------------------
+        // Map-specific models
+        // ------------------------------------------------------------------------------------
+
+        private static readonly HashSet<string> TrashContainerMaps = new HashSet<string>()
+        {
+            "mp_alpha", "mp_dome", "mp_interchange", "mp_cement", "mp_hillside_ss", "mp_morningwood", "mp_overwatch",
+            "mp_park", "mp_qadeem", "mp_restrepo_ss", "mp_terminal_cls", "mp_roughneck", "mp_boardwalk", "mp_moab",
+            "mp_bootleg", "mp_bravo", "mp_mogadishu", "mp_village", "mp_shipbreaker", "mp_paris", "mp_plaza2",
+            "mp_aground_ss", "mp_courtyard_ss", "mp_italy", "mp_meteora", "mp_underground", "mp_carbon", "mp_hardhat",
+            "mp_lambeth", "mp_seatown", "mp_exchange", "mp_radar",
         };
+
+        private static readonly Dictionary<string, string> ContainerModels = new Dictionary<string, string>()
+        {
+            ["mp_mogadishu"] = "cargocontainer_20ft_red",
+            ["mp_carbon"] = "cargocontainer_20ft_red",
+            ["mp_bootleg"] = "cargocontainer_20ft_white",
+            ["mp_interchange"] = "cargocontainer_20ft_white",
+            ["mp_cement"] = "cargocontainer_20ft_blue",
+        };
+
+        private static readonly Dictionary<string, string> BusModels = new Dictionary<string, string>()
+        {
+            ["mp_exchange"] = "vehicle_bus",
+            ["mp_hardhat"] = "vehicle_bus",
+            ["mp_interchange"] = "vehicle_bus_static",
+            ["mp_terminal_cls"] = "vehicle_bus2",
+            ["mp_boardwalk"] = "bw_vehicle_bus",
+            ["mp_burn_ss"] = "vehicle_bus_destructible_mp",
+        };
+
+        private static readonly Dictionary<string, string> AlliesFlagModels = new Dictionary<string, string>()
+        {
+            ["mp_alpha"] = "prop_flag_delta",
+            ["mp_dome"] = "prop_flag_delta",
+            ["mp_interchange"] = "prop_flag_delta",
+            ["mp_cement"] = "prop_flag_delta",
+            ["mp_hillside_ss"] = "prop_flag_delta",
+            ["mp_morningwood"] = "prop_flag_delta",
+            ["mp_overwatch"] = "prop_flag_delta",
+            ["mp_park"] = "prop_flag_delta",
+            ["mp_qadeem"] = "prop_flag_delta",
+            ["mp_restrepo_ss"] = "prop_flag_delta",
+            ["mp_terminal_cls"] = "prop_flag_delta",
+            ["mp_roughneck"] = "prop_flag_delta",
+            ["mp_boardwalk"] = "prop_flag_delta",
+            ["mp_moab"] = "prop_flag_delta",
+            ["mp_bootleg"] = "prop_flag_pmc",
+            ["mp_bravo"] = "prop_flag_pmc",
+            ["mp_mogadishu"] = "prop_flag_pmc",
+            ["mp_village"] = "prop_flag_pmc",
+            ["mp_shipbreaker"] = "prop_flag_pmc",
+            ["mp_paris"] = "prop_flag_gign",
+            ["mp_plaza2"] = "prop_flag_sas",
+            ["mp_aground_ss"] = "prop_flag_sas",
+            ["mp_courtyard_ss"] = "prop_flag_sas",
+            ["mp_italy"] = "prop_flag_sas",
+            ["mp_meteora"] = "prop_flag_sas",
+            ["mp_underground"] = "prop_flag_unionjack",
+            ["mp_nola"] = "prop_flag_american01",
+            ["mp_carbon"] = "prop_flag_seal",
+            ["mp_hardhat"] = "prop_flag_seal",
+            ["mp_lambeth"] = "prop_flag_seal",
+            ["mp_seatown"] = "prop_flag_seal",
+            ["mp_exchange"] = "prop_flag_american05",
+            ["mp_radar"] = "prop_flag_highwind_red2",
+        };
+
+        // These return "" on maps they don't know (no model is set then).
+        private static string GetTrashContainerModel(string map) => TrashContainerMaps.Contains(map) ? "me_construction_dumpster_close" : "";
+
+        private static string GetContainerModel(string map) => ContainerModels.TryGetValue(map, out string model) ? model : "";
+
+        private static string GetBusModel(string map) => BusModels.TryGetValue(map, out string model) ? model : "";
+
+        private static string GetAlliesFlagModel(string map) => AlliesFlagModels.TryGetValue(map, out string model) ? model : "";
+
+        private static void PrecacheModelIfSet(string model)
+        {
+            if (!string.IsNullOrEmpty(model))
+                PreCacheModel(model);
+        }
+
+        // ------------------------------------------------------------------------------------
+        // Spawning
+        // ------------------------------------------------------------------------------------
 
         private int Fx(string name)
         {
-            int id;
-            if (!_fx.TryGetValue(name, out id))
+            if (!_fx.TryGetValue(name, out int id))
             {
                 id = LoadFX(name);
                 _fx[name] = id;
@@ -68,5441 +396,361 @@ namespace INF
             return id;
         }
 
-        private Entity SpawnLimited(string classname, Vector3 origin)
+        private bool ReserveEntity()
         {
-            if (_spawnedEntities >= MaxEditorEntities)
-                return null;
+            if (_spawnedEntities >= _maxEditorEntities)
+            {
+                if (!_limitReported)
+                {
+                    _limitReported = true;
+                    Print("MapEditor: entity limit (" + _maxEditorEntities + ") reached, the rest of " + MapName + " is skipped. See MaxEditorEntities in " + InfectedConfig.FilePath);
+                }
+
+                return false;
+            }
 
             _spawnedEntities++;
-            return Spawn(classname, origin);
+            return true;
         }
 
-        private Entity SpawnFxLimited(int fx, Vector3 origin)
+        private Entity SpawnLimited(string classname, Vector3 origin) =>
+            ReserveEntity() ? Spawn(classname, origin) : null;
+
+        /// <summary>
+        /// script_model with a model (none when null/empty) and angles; solid = takes the care
+        /// package collision so players can stand on it.
+        /// </summary>
+        private Entity SpawnModel(Vector3 origin, Vector3 angles, string model, bool solid)
         {
-            if (_spawnedEntities >= MaxEditorEntities)
+            Entity entity = SpawnLimited("script_model", origin);
+            if (entity == null)
                 return null;
 
-            _spawnedEntities++;
-            return SpawnFX(fx, origin);
-        }
-
-        private void PrecacheModelIfSet(string model)
-        {
-            // getContainer/getBus/... return "" on maps they don't know.
             if (!string.IsNullOrEmpty(model))
-                PreCacheModel(model);
+                entity.SetModel(model);
+
+            entity.Angles = angles;
+
+            if (solid && _airdropCollision != null)
+                entity.CloneBrushModelToScriptModel(_airdropCollision);
+
+            return entity;
         }
 
-        public MapEditor()
+        private static void LinkPiece(Entity piece, Entity parent)
         {
-            mapAdi = GetDvar("mapname");
-            PreCacheShader("cardicon_cod4");
-            PreCacheShader("cardicon_biohazard");
-            PrecacheModelIfSet(getAlliesFlagModel(mapAdi));
-            PrecacheModelIfSet(getContainer(mapAdi));
-            PrecacheModelIfSet(getTrashCont(mapAdi));
-            PrecacheModelIfSet(getBus(mapAdi));
-            foreach (string fx in EditorFx)
-                Fx(fx);
-            Entity entity = GetEnt("care_package", "targetname");
-            // Was an unconditional entity.GetField: NRE in the constructor on maps without a
-            // care package, and the whole editor silently didn't load.
-            if (entity != null)
-            {
-                _airdropCollision = GetEnt(entity.Target, "targetname");
-            }
-            ayarDosya();
-            AfterDelay(2000, delegate
-            {
-                wToConsole("");
-                wToConsole("Map Name = " + mapAdi);
-                // The password used to be printed to the log here.
-                wToConsole("Password For Map Edit: see " + editorDosyasiDizin);
-                wToConsole("For login : !mapedit [password]");
-                wToConsole("For changing password & check edits go to script\\maps_editor");
-                wToConsole("For using commands : !commandname");
-                wToConsole("<< Common Commands >>");
-                wToConsole("<<-- wall,hwall,hramp,tp,htp,tacred,tacgreen,hf,c_inf -->>");
-                wToConsole("<< Special Commands >>");
-                wToConsole("<< pipe,hardboard -- Carbon >>");
-                wToConsole("<< wood,wb -- Baakara >>");
-                wToConsole("<< blackOver,windTower,chairQad,pipe0 -- Hardhat >>");
-                wToConsole("<< car1,car2,car3,car4,elek,bar,flame,smoke, -- Interchange >>");
-                wToConsole("<< grass1,grass2,grass3 -- Seatown >>");
-                wToConsole("<< l1,lg1,lg2,lg3 -- Lockdown >>");
-                wToConsole("<< wb0,tow0,wb1 -- Underground >>");
-                wToConsole("<< aw,metal,crate, -- Bootleg >>");
-                editYukle(mapAdi);
-                wToConsole("");
-            });
-            base.PlayerConnected += delegate (Entity player)
-            {
-                player.SetField("samosifre", "0");
-            };
-        }
-        private string getTrashCont(string mapname)
-        {
-            switch (mapname)
-            {
-                case "mp_alpha":
-                case "mp_dome":
-                case "mp_interchange":
-                case "mp_cement":
-                case "mp_hillside_ss":
-                case "mp_morningwood":
-                case "mp_overwatch":
-                case "mp_park":
-                case "mp_qadeem":
-                case "mp_restrepo_ss":
-                case "mp_terminal_cls":
-                case "mp_roughneck":
-                case "mp_boardwalk":
-                case "mp_moab":
-                case "mp_bootleg":
-                case "mp_bravo":
-                case "mp_mogadishu":
-                case "mp_village":
-                case "mp_shipbreaker":
-                case "mp_paris":
-                case "mp_plaza2":
-                case "mp_aground_ss":
-                case "mp_courtyard_ss":
-                case "mp_italy":
-                case "mp_meteora":
-                case "mp_underground":
-                case "mp_carbon":
-                case "mp_hardhat":
-                case "mp_lambeth":
-                case "mp_seatown":
-                case "mp_exchange":
-                case "mp_radar":
-                    return "me_construction_dumpster_close";
-            }
-            return "";
-        }
-        private string getContainer(string mapname)
-        {
-            switch (mapname)
-            {
-                case "mp_mogadishu":
-                case "mp_carbon":
-                    return "cargocontainer_20ft_red";
-                case "mp_bootleg":
-                case "mp_interchange":
-                    return "cargocontainer_20ft_white";
-                case "mp_cement":
-                    return "cargocontainer_20ft_blue";
-            }
-            return "";
-        }
-        private string getBus(string mapname)
-        {
-            switch (mapname)
-            {
-                case "mp_exchange":
-                case "mp_hardhat":
-                    return "vehicle_bus";
-                case "mp_interchange":
-                    return "vehicle_bus_static";
-                case "mp_terminal_cls":
-                    return "vehicle_bus2"; //mp_boardwalk
-                case "mp_boardwalk":
-                    return "bw_vehicle_bus"; //vehicle_berlin_bus_static_open
-                case "mp_burn_ss":
-                    return "vehicle_bus_destructible_mp"; //vehicle_berlin_bus_static_open
-            }
-            return "";
-        }
-        private string getAlliesFlagModel(string mapname)
-        {
-            switch (mapname)
-            {
-                case "mp_alpha":
-                case "mp_dome":
-                case "mp_interchange":
-                case "mp_cement":
-                case "mp_hillside_ss":
-                case "mp_morningwood":
-                case "mp_overwatch":
-                case "mp_park":
-                case "mp_qadeem":
-                case "mp_restrepo_ss":
-                case "mp_terminal_cls":
-                case "mp_roughneck":
-                case "mp_boardwalk":
-                case "mp_moab":
-                    return "prop_flag_delta";
-                case "mp_bootleg":
-                case "mp_bravo":
-                case "mp_mogadishu":
-                case "mp_village":
-                case "mp_shipbreaker":
-                    return "prop_flag_pmc";
-                case "mp_paris":
-                    return "prop_flag_gign";
-                case "mp_plaza2":
-                case "mp_aground_ss":
-                case "mp_courtyard_ss":
-                case "mp_italy":
-                case "mp_meteora":
-                    return "prop_flag_sas";
-                case "mp_underground":
-                    return "prop_flag_unionjack";
-                case "mp_nola": //prop_flag_american01
-                    return "prop_flag_american01";
-                case "mp_carbon":
-                case "mp_hardhat":
-                case "mp_lambeth":
-                case "mp_seatown":
-                    return "prop_flag_seal";
-                case "mp_exchange":
-                    return "prop_flag_american05";
-                case "mp_radar":
-                    return "prop_flag_highwind_red2";
-            }
-            return "";
+            if (piece == null || parent == null)
+                return;
+
+            piece.EnableLinkTo();
+            piece.LinkTo(parent);
         }
 
-        private void editYukle(string mapname)
+        /// <summary>Solid pieces every <paramref name="step"/> units from end to start.</summary>
+        private void BuildLine(Vector3 start, Vector3 end, float step, Func<Vector3, Vector3> angleTransform, string model)
         {
-            /*if (mapAdi == "mp_dome")
+            float length = start.DistanceTo(end);
+            int count = Math.Max(1, (int)Math.Ceiling(length / step));
+            Vector3 delta = new Vector3((start.X - end.X) / count, (start.Y - end.Y) / count, (start.Z - end.Z) / count);
+            Vector3 angles = angleTransform(VectorToAngles(start - end));
+
+            for (int i = 0; i <= count; i++)
+                SpawnModel(end + delta * i, angles, model, true);
+        }
+
+        /// <summary>Vertical wall of solid pieces (55 wide, 30 high) linked to a script_origin.</summary>
+        private Entity BuildWall(Vector3 start, Vector3 end, string model)
+        {
+            float horizontal = new Vector3(start.X, start.Y, 0f).DistanceTo(new Vector3(end.X, end.Y, 0f));
+            float vertical = new Vector3(0f, 0f, start.Z).DistanceTo(new Vector3(0f, 0f, end.Z));
+            int columns = (int)Math.Round(horizontal / 55f, 0);
+            int rows = (int)Math.Round(vertical / 30f, 0);
+            Vector3 size = end - start;
+            Vector3 cell = new Vector3(size.X / Math.Max(1, columns), size.Y / Math.Max(1, columns), size.Z / Math.Max(1, rows));
+            float edgeX = cell.X / 4f;
+            float edgeY = cell.Y / 4f;
+            Vector3 angles = new Vector3(0f, VectorToAngles(size).Y, 90f);
+
+            Entity center = SpawnLimited("script_origin", new Vector3((start.X + end.X) / 2f, (start.Y + end.Y) / 2f, (start.Z + end.Z) / 2f));
+
+            for (int i = 0; i < rows; i++)
             {
-                dome0(-900.7947f, -398.0489f, -402.4267f);
-                dome0(-825.929f, 688.1044f, -249.8282f);
-                dome0(339.3272f, 760.6506f, -280.8648f);
-                fxRed(-902.1962f, -397.8184f, 760.8351f);
-                fxRed(-823.0779f, 687.4818f, 915.3027f);
-                fxRed(338.8662f, 760.5039f, 880.4094f);
-                fxRed(-1405.841f, -1883.769f, 583.1462f);
-                fxRed(1638.749f, -1920.797f, 737.0776f);
-            }*/
-            /*if (mapAdi == "mp_paris")
-            {
-                //res(736.274f, 129.5756f, -800.125f);                
-                firePar(1767.182f, 410.3278f, 58.15681f);
-                firePar1(1767.182f, 410.3278f, 58.15681f);
-                firePar(1703.017f, 381.1681f, 45.42846f);
-                firePar1(1703.017f, 381.1681f, 45.42846f);
-                firePar(114.3548f, -1153.969f, 245.125f);
-                smokePar(114.3548f, -1153.969f, 245.125f);
-                smokePar1(146.1034f, -1109.9f, 261.1688f);
-                firePar1(146.1034f, -1109.9f, 261.1688f);
-                smokePar(158.7583f, -1315.651f, 252.6207f);
-                firePar(158.7583f, -1315.651f, 252.6207f);
-                firePar1(193.4296f, -1306.272f, 246.6353f);
-                smokePar1(193.4296f, -1306.272f, 246.6353f);
-                smokePar(170.9106f, -1482.586f, 246.6272f);
-                smokePar(191.9083f, -1482.902f, 246.6272f);
-                smokePar1(214.1304f, -1020.994f, 156.1378f);
-                smokePar(113.6594f, -1159.705f, 272.7648f);
-                smokePar(118.8939f, -1166.208f, 272.7648f);
-                smokePar(97.50911f, -1127f, 272.7648f);
+                Vector3 rowOffset = new Vector3(0f, 0f, cell.Z) * i;
+
+                LinkPiece(SpawnModel(start + new Vector3(edgeX, edgeY, 10f) + rowOffset, angles, model, true), center);
+
+                for (int j = 0; j < columns; j++)
+                    LinkPiece(SpawnModel(start + new Vector3(cell.X, cell.Y, 0f) * j + new Vector3(0f, 0f, 10f) + rowOffset, angles, model, true), center);
+
+                LinkPiece(SpawnModel(new Vector3(end.X, end.Y, start.Z) + new Vector3(-edgeX, -edgeY, 10f) + rowOffset, angles, model, true), center);
             }
-            if (mapAdi == "mp_seatown")
+
+            return center;
+        }
+
+        /// <summary>Horizontal floor of solid pieces between two corners, linked to a script_origin.</summary>
+        private Entity BuildFloor(Vector3 corner1, Vector3 corner2, float stepX, float stepY, Vector3 angles, string model)
+        {
+            int columns = (int)Math.Round(Math.Abs(corner1.X - corner2.X) / stepX, 0);
+            int rows = (int)Math.Round(Math.Abs(corner1.Y - corner2.Y) / stepY, 0);
+            Vector3 size = corner2 - corner1;
+            Vector3 cell = new Vector3(size.X / Math.Max(1, columns), size.Y / Math.Max(1, rows), 0f);
+
+            Entity center = SpawnLimited("script_origin", new Vector3((corner1.X + corner2.X) / 2f, (corner1.Y + corner2.Y) / 2f, corner1.Z));
+
+            for (int i = 0; i < columns; i++)
             {
-                fireSea(-1598.574f, -903.6456f, 436.9624f);
-            }*/
-            //if (mapAdi == "mp_terminal_cls")
-            //{
-            //Turret(new Vector3(612.6815f, 2830.575f, 410.6096f), new Vector3(0, 86.63272f, 0));
-            //Turret(new Vector3(612.6132f, 2349.308f, 573.9059f), new Vector3(0, 86.63272f, 0));
-            //}
-            //if (mapAdi == "mp_mogadishu")
-            //{
-            //	bakara(-269.4137f, 1376.092f, 250.1337f);
-            //	bakara(-1016.947f, 1568.637f, 232.1555f);
-            //	bakara(-1166.504f, 13.69813f, 232.144f);
-            //	bakara(-964.1918f, -720.525f, -31.69715f);
-            //	bakara(504.0493f, -662.8351f, 242.1342f);
-            //	bakara(1385.308f, -143.909f, 232.1305f);
-            //	bakara(931.6132f, 2905.101f, 306.135f);
-            //	bakara(-732.5098f, 3441.751f, 548.1338f);
-            //}
-            //if (mapAdi == "mp_seatown")
-            //{
-            //	seatown0(70.5535f, 1203.551f, 320.125f);
-            //	seatown0(84.92244f, 1189.108f, 322.125f);
-            //	seatown0(64.38165f, 1187.431f, 322.125f);
-            //	seatown0(58.51499f, 1171.132f, 322.125f);
-            //	seatown0(79.50759f, 1157.724f, 320.125f);
-            //	seatown0(85.51237f, 1158.241f, 322.125f);
-            //	seatown0(87.56413f, 1133.51f, 320.125f);
-            //	seatown0(60.1776f, 1130.969f, 320.125f);
-            //	seatown0(61.32911f, 1116.954f, 322.125f);
-            //	seatown0(91.65382f, 1114.078f, 322.125f);
-            //	seatown0(94.18841f, 1087.354f, 324.7269f);
-            //	seatown0(53.23429f, 1083.913f, 320.125f);
-            //	seatown0(55.64949f, 1058.215f, 322.125f);
-            //	seatown0(83.03989f, 1060.764f, 322.125f);
-            //	seatown0(85.0105f, 1037.448f, 322.125f);
-            //	seatown0(58.66595f, 1023.989f, 320.125f);
-            //	seatown0(93.5204f, 1007.041f, 320.125f);
-            //	seatown0(83.75903f, 1013.046f, 320.125f);
-            //	seatown0(73.73248f, 1041.704f, 322.125f);
-            //}
+                for (int j = 0; j < rows; j++)
+                    LinkPiece(SpawnModel(corner1 + new Vector3(cell.X, 0f, 0f) * i + new Vector3(0f, cell.Y, 0f) * j, angles, model, true), center);
+            }
+
+            return center;
+        }
+
+        private void BuildTeleporter(Vector3 enter, Vector3 exit, string enterModel, string exitModel, bool flares, bool objective)
+        {
+            if (flares)
+            {
+                SpawnEffect(enter, "misc/flare_ambient");
+                SpawnEffect(exit, "misc/flare_ambient_green");
+            }
+
+            SpawnModel(enter, new Vector3(0, 0, 0), enterModel, false);
+            SpawnModel(exit, new Vector3(0, 0, 0), exitModel, false);
+
+            if (objective)
+                AddObjective(enter, "cardicon_cod4");
+
+            _teleporters.Add(new Teleporter { Enter = enter, Exit = exit });
+        }
+
+        private void SpawnEffect(Vector3 origin, string effect)
+        {
+            if (!ReserveEntity())
+                return;
+
+            TriggerFX(SpawnFX(Fx(effect), origin));
+        }
+
+        private static void AddObjective(Vector3 origin, string icon)
+        {
+            // Objective ids are 0..31: "31 - curObjID++" went negative after 32 objects.
+            int id = Common.NextObjectiveId();
+            if (id < 0)
+                return;
+
+            Objective_State(id, "active");
+            Objective_Position(id, origin);
+            Objective_Icon(id, icon);
+        }
+
+        private void SpawnMinigunTurret(Vector3 origin, Vector3 angles)
+        {
+            if (!ReserveEntity())
+                return;
+
+            Entity turret = SpawnTurret("misc_turret", origin, "sentry_minigun_mp");
+            turret.SetModel("weapon_minigun");
+            turret.Angles = angles;
+            AfterDelay(300, () => turret.SetHintString("Press ^3[{+activate}] ^7to use Turret."));
+        }
+
+        // ------------------------------------------------------------------------------------
+        // Map file
+        // ------------------------------------------------------------------------------------
+
+        private void LoadMapFile(string map)
+        {
+            string path = MapsDir + map + ".txt";
+
+            if (!File.Exists(path))
+                return;
+
             try
             {
-                // using: the reader was never closed, the map file stayed locked and every
-                // File.AppendAllText from the in-game commands failed with IOException.
-                using (StreamReader streamReader = new StreamReader(klasörDizin + mapname + ".txt"))
-                while (!streamReader.EndOfStream)
+                // ReadAllLines closes the file: a reader left open locked it and every
+                // File.AppendAllText from the in-game commands failed.
+                foreach (string line in File.ReadAllLines(path))
                 {
-                    string text = streamReader.ReadLine();
                     // Per line: one broken line used to abort loading the rest of the file.
                     try
                     {
-                    if (!text.StartsWith("//") && !text.Equals(string.Empty))
-                    {
-                        string[] array = text.Split(':');
-                        string text2 = array[0];
-                        switch (text2)
-                        {
-                            case "pharmacy":
-                                array = array[1].Split(';');
-                                farmCrate(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "pipe":
-                                array = array[1].Split(';');
-                                PipeYap(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "cratev":
-                                array = array[1].Split(';');
-                                crateVill(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "cratev1":
-                                array = array[1].Split(';');
-                                crateV1(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "bus":
-                                array = array[1].Split(';');
-                                bus(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "tire":
-                                array = array[1].Split(';');
-                                tire(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "boatMog": //littleBoatMog
-                                array = array[1].Split(';');
-                                boatMog(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "BTR": //littleBoatMog
-                                array = array[1].Split(';');
-                                BTR(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "littleBoatMog": //littleBoatMog
-                                array = array[1].Split(';');
-                                littleBoatMog(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "balka":
-                                array = array[1].Split(';');
-                                balka(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "roofVl":
-                                array = array[1].Split(';');
-                                roofVl(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "wallVl":
-                                array = array[1].Split(';');
-                                wallVl(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "barrierRest":
-                                array = array[1].Split(';');
-                                barrierRest(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "palmSea":
-                                array = array[1].Split(';');
-                                palmSea(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "bodies":
-                                array = array[1].Split(';');
-                                bodies(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "lampPost":
-                                array = array[1].Split(';');
-                                lampPost(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "katusha":
-                                array = array[1].Split(';');
-                                katusha(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "parash":
-                                array = array[1].Split(';');
-                                parash(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "fenceHard":
-                                array = array[1].Split(';');
-                                fenceHard(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "pipeDome":
-                                array = array[1].Split(';');
-                                pipeDome(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "fitDome":
-                                array = array[1].Split(';');
-                                fitDome(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "tarpDown":
-                                array = array[1].Split(';');
-                                tarpDown(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "truckInt":
-                                array = array[1].Split(';');
-                                truckInt(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "pipeInt":
-                                array = array[1].Split(';');
-                                pipeInt(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "pipeCar":
-                                array = array[1].Split(';');
-                                pipeInt(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "Container":
-                                array = array[1].Split(';');
-                                Container(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "truckPl":
-                                array = array[1].Split(';');
-                                truckPl(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "truckNo":
-                                array = array[1].Split(';');
-                                truckNo(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "barrelWh":
-                                array = array[1].Split(';');
-                                barrelWh(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "trailerNo":
-                                array = array[1].Split(';');
-                                trailerNo(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "trailerNoMis":
-                                array = array[1].Split(';');
-                                trailerNoMis(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "trailerPark":
-                                array = array[1].Split(';');
-                                trailerPark(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "trailerParkMis":
-                                array = array[1].Split(';');
-                                trailerParkMis(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "truckPl1":
-                                array = array[1].Split(';');
-                                truckPl1(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "truckVl":
-                                array = array[1].Split(';');
-                                truckVl(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "truckLam":
-                                array = array[1].Split(';');
-                                truckLam(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "naves":
-                                array = array[1].Split(';');
-                                naves(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "trap":
-                                array = array[1].Split(';');
-                                trap(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "tarpAlgr":
-                                array = array[1].Split(';');
-                                tarpAlgr(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "tarpAlred":
-                                array = array[1].Split(';');
-                                tarpAlred(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "tarpRes":
-                                array = array[1].Split(';');
-                                tarpRes(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "Mattress":
-                                array = array[1].Split(';');
-                                Mattress(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "turret":
-                                array = array[1].Split(';');
-                                turretGun(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "one":
-                                array = array[1].Split(';');
-                                oneCrate(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "oneGreen":
-                                array = array[1].Split(';');
-                                oneGreen(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "hone":
-                                array = array[1].Split(';');
-                                hone(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "crater":
-                                array = array[1].Split(';');
-                                crateRad(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "vitrina":
-                                array = array[1].Split(';');
-                                lockYap(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "wt":
-                                array = array[1].Split(';');
-                                wtYap(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "wts":
-                                array = array[1].Split(';');
-                                wtsYap(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "wall2":
-                                array = array[1].Split(';');
-                                wallTwo(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "hpipe":
-                                array = array[1].Split(';');
-                                hpipe(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "pipeTer":
-                                array = array[1].Split(';');
-                                terYap(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "ac130":
-                                array = array[1].Split(';');
-                                ac130(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "airCond":
-                                array = array[1].Split(';');
-                                airCond(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "airCond2":
-                                array = array[1].Split(';');
-                                airCond2(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "barrierLam":
-                                array = array[1].Split(';');
-                                barrierLam(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "roofBra":
-                                array = array[1].Split(';');
-                                roofBra(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "crater1":
-                                array = array[1].Split(';');
-                                crateRad1(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "truckRad":
-                                array = array[1].Split(';');
-                                truckRad(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "craterBoot":
-                                array = array[1].Split(';');
-                                crateBoot(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "palm":
-                                array = array[1].Split(';');
-                                palm(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "trees":
-                                array = array[1].Split(';');
-                                trees(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "hwall":
-                                array = array[1].Split(';');
-                                hwall(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "hramp":
-                                array = array[1].Split(';');
-                                hRamp(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "wood":
-                                array = array[1].Split(';');
-                                woodYap(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "hardboard":
-                                array = array[1].Split(';');
-                                suntaYap(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "wall":
-                                array = array[1].Split(';');
-                                duvarKoy(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "tp":
-                                array = array[1].Split(';');
-                                tp(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "htp":
-                                array = array[1].Split(';');
-                                htp(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "tpp":
-                                array = array[1].Split(';');
-                                tpp(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "htpPl":
-                                array = array[1].Split(';');
-                                htpPl(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "grass1":
-                                array = array[1].Split(';');
-                                grass1(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "grass3":
-                                array = array[1].Split(';');
-                                grass3(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "grass2":
-                                array = array[1].Split(';');
-                                grass2(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "crate64Rad":
-                                array = array[1].Split(';');
-                                crate64Rad(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "propaneLam":
-                                array = array[1].Split(';');
-                                propaneLam(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "trashCont":
-                                array = array[1].Split(';');
-                                trashCont(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "ladderRad":
-                                array = array[1].Split(';');
-                                ladderRad(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "ladderDom":
-                                array = array[1].Split(';');
-                                ladderDom(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "lampPar":
-                                array = array[1].Split(';');
-                                lampPar(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "lampPl":
-                                array = array[1].Split(';');
-                                lampPl(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "treeUnd":
-                                array = array[1].Split(';');
-                                treeUnd(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "metallAw":
-                                array = array[1].Split(';');
-                                metallAw(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "inter_el":
-                                array = array[1].Split(';');
-                                gerilimHatti(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "inter_bar":
-                                array = array[1].Split(';');
-                                barier(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "tacred":
-                                array = array[1].Split(';');
-                                kirmiziFX(parseVec3(array[0]));
-                                break;
-                            case "tacgreen":
-                                array = array[1].Split(';');
-                                yesilFX(parseVec3(array[0]));
-                                break;
-                            case "flame":
-                                array = array[1].Split(';');
-                                alevFX(parseVec3(array[0]));
-                                break;
-                            case "smoke":
-                                array = array[1].Split(';');
-                                smokeFX(parseVec3(array[0]));
-                                break;
-                            /*case "smokePar":
-                                array = array[1].Split(';');
-                                smokePar(parseVec3(array[0]));
-                                break;
-                            case "smokePar1":
-                                array = array[1].Split(';');
-                                smokePar1(parseVec3(array[0]));
-                                break;
-                            case "firePar":
-                                array = array[1].Split(';');
-                                firePar(parseVec3(array[0]));
-                                break;
-                            case "firePar1":
-                                array = array[1].Split(';');
-                                firePar1(parseVec3(array[0]));
-                                break;*/
-                            case "c_inf":
-                                array = array[1].Split(';');
-                                infCardiconU(parseVec3(array[0]));
-                                break;
-                            case "blackOver":
-                                array = array[1].Split(';');
-                                blackOver(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "chairQad":
-                                array = array[1].Split(';');
-                                chairQad(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "windTower":
-                                array = array[1].Split(';');
-                                windTower(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "pipe0":
-                                array = array[1].Split(';');
-                                Pipe0Yap(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "wb":
-                                array = array[1].Split(';');
-                                wpYap(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "wbB":
-                                array = array[1].Split(';');
-                                wbB(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "boatAgr":
-                                array = array[1].Split(';');
-                                boatAgr(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "YelbusBurn":
-                                array = array[1].Split(';');
-                                YelbusBurn(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "lg3":
-                                array = array[1].Split(';');
-                                lg3(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "wb0":
-                                array = array[1].Split(';');
-                                wp0Yap(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "tow0":
-                                array = array[1].Split(';');
-                                tow0Yap(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "fenceUnd":
-                                array = array[1].Split(';');
-                                fenceUnd(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "fenceUnd1":
-                                array = array[1].Split(';');
-                                fenceUnd1(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "fenceUnd2":
-                                array = array[1].Split(';');
-                                fenceUnd2(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "aw":
-                                array = array[1].Split(';');
-                                awYap(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "metal":
-                                array = array[1].Split(';');
-                                metalYap(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "crate":
-                                array = array[1].Split(';');
-                                crateYap(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "airCond3":
-                                array = array[1].Split(';');
-                                airCond3(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                            case "hf":
-                                array = array[1].Split(';');
-                                hfKoy(parseVec3(array[0]), parseVec3(array[1]));
-                                break;
-                        }
-                    }
+                        LoadLine(line);
                     }
                     catch (Exception e)
                     {
-                        wToConsole("MapEditor: skipped line \"" + text + "\": " + e.Message);
+                        Print("MapEditor: skipped line \"" + line + "\": " + e.Message);
                     }
                 }
             }
             catch (Exception e)
             {
-                wToConsole("MapEditor: can't load " + mapname + ": " + e.Message);
-            }
-        }
-        public void turretGun(Vector3 origin, Vector3 angles)
-        {
-            Entity entity = SpawnTurret("misc_turret", origin, "sentry_minigun_mp");
-            entity.SetModel("weapon_minigun");
-            entity.Angles = angles;
-            AfterDelay(300, () => entity.SetHintString("Press ^3[{+activate}] ^7to use Turret."));
-        }
-        public Entity bus(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel(getBus(mapAdi));
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity tire(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("bc_military_tire04_big");
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity boatMog(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("vehicle_pb_pmc_patrolboat");
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity BTR(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("vehicle_stryker_config2_static");
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity littleBoatMog(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("com_boat_fishing_1");
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity balka(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("com_pipe_8x64_single_metal_capped_dull");
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity roofVl(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("afr_shanty_roof_01"); //afr_shanty_roof_01 afr_twig_fence_02c
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity wallVl(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("afr_twig_fence_02c");
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity barrierRest(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("bc_hesco_barrier_med");
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity palmSea(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("foliage_afr_tree_asipalm_01a"); //foliage_hedge_wall_group_1 foliage_afr_tree_asipalm_01a
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity bodies(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("alpha_hanging_civs");
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity lampPost(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("com_wall_streetlamppost");
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity katusha(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("vehicle_prk_sa6_static_woodland");
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity parash(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("hanging_dead_paratrooper01");
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity fenceHard(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("plastic_fence_528x88");
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity pipeDome(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("com_pipe_8x96_gas"); //com_pipe_8x96_gas //com_pipe_8_fit_gas
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity fitDome(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("com_pipe_8_fit_gas"); //com_pipe_8x96_gas //com_pipe_8_fit_gas
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity tarpDown(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("berlin_hotel_metalawning_01");
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity Container(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel(getContainer(mapAdi));
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity truckNo(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("vehicle_bm21_cover_destructible"); //vehicle_bm21_cover_destructible nol_s400_triumf_trailer_low_spec
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity barrelWh(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("com_barrel_white_rust");
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity trailerNo(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("nol_s400_triumf_trailer_low_spec"); //vehicle_bm21_cover_destructible nol_s400_triumf_trailer_low_spec
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity trailerNoMis(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("nol_s400_triumf_missile_low_spec"); //vehicle_bm21_cover_destructible nol_s400_triumf_trailer_low_spec
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity trailerPark(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("russian_s400_triumf_trailer"); //vehicle_bm21_cover_destructible nol_s400_triumf_trailer_low_spec
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity trailerParkMis(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("prk_sign_bulletholes"); //russian_s400_triumf_missile
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity truckPl(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("vehicle_bm21_mobile_cover_under_static");
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity truckPl1(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("vehicle_uk_delivery_truck_static");
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity truckVl(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("vehicle_bm21_cover_destructible_dusty");
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity truckLam(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("lam_vehicle_bm21_mobile_cover_dstry_static");
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity naves(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("me_corrugated_metal4x4");
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity truckInt(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("vehicle_firetruck");
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity pipeInt(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("com_pipe_8x128_metal_rusted");
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity trap(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("machinery_stairs_moveable_large");
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity tarpAlgr(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("prague_awning02");
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity tarpRes(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("paris_awning_10");
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity Mattress(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("mil_bunker_bed_mattress");
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity tarpAlred(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("prague_awning01_burgundy");
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity oneCrate(Vector3 origin, Vector3 angles)
-        {
-            Entity entity = SpawnLimited("script_model", origin);
-            entity.SetModel("com_plasticcase_friendly");
-            entity.Angles = angles;
-            entity.CloneBrushModelToScriptModel(_airdropCollision);
-            return entity;
-        }
-        public Entity oneGreen(Vector3 origin, Vector3 angles)
-        {
-            Entity entity = SpawnLimited("script_model", origin);
-            entity.SetModel("com_plasticcase_beige_big");
-            entity.Angles = angles;
-            entity.CloneBrushModelToScriptModel(_airdropCollision);
-            return entity;
-        }
-        public Entity hone(Vector3 origin, Vector3 angles)
-        {
-            Entity entity = SpawnLimited("script_model", origin);
-            entity.SetModel("");
-            entity.Angles = angles;
-            entity.CloneBrushModelToScriptModel(_airdropCollision);
-            return entity;
-        }
-        public Entity farmCrate(Vector3 origin, Vector3 angles)
-        {
-            Entity entity = SpawnLimited("script_model", origin);
-            entity.SetModel("paris_chase_pharmacie_sign_01");
-            entity.Angles = angles;
-            entity.CloneBrushModelToScriptModel(_airdropCollision);
-            return entity;
-        }
-        public Entity crateRad(Vector3 origin, Vector3 angles)
-        {
-            Entity entity = SpawnLimited("script_model", origin);
-            entity.SetModel("com_pallet_2");
-            entity.Angles = angles;
-            entity.CloneBrushModelToScriptModel(_airdropCollision);
-            return entity;
-        }
-        public Entity crateVill(Vector3 origin, Vector3 angles)
-        {
-            Entity entity = SpawnLimited("script_model", origin);
-            entity.SetModel("com_pallet");
-            entity.Angles = angles;
-            entity.CloneBrushModelToScriptModel(_airdropCollision);
-            return entity;
-        }
-
-        public void lockYap(Vector3 baslangic, Vector3 bitis)
-        {
-            float num = baslangic.DistanceTo(bitis);
-            int num2 = (int)Math.Ceiling(num / 70f);
-            Vector3 vector = new Vector3((baslangic.X - bitis.X) / (float)num2, (baslangic.Y - bitis.Y) / (float)num2, (baslangic.Z - bitis.Z) / (float)num2);
-            Vector3 vector2 = VectorToAngles(baslangic - bitis);
-            Vector3 angles = new Vector3(vector2.X, vector2.Y, vector2.Z);
-            for (int i = 0; i <= num2; i++)
-            {
-                vitrinaSeysi(bitis + vector * i, angles);
-            }
-        }
-        public Entity vitrinaSeysi(Vector3 origin, Vector3 angles)
-        {
-            Entity entity = SpawnLimited("script_model", origin);
-            entity.SetModel("storefront_awning01"); //storefront_awning01 red prague_awning01_burgundy
-            entity.Angles = angles;
-            entity.CloneBrushModelToScriptModel(_airdropCollision);
-            return entity;
-        }
-        public Entity wtYap(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("com_water_tank2");
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity wtsYap(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("com_water_tank2_stand");
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity wallTwo(Vector3 start, Vector3 end)
-        {
-            float num = new Vector3(start.X, start.Y, 0f).DistanceTo(new Vector3(end.X, end.Y, 0f));
-            float num2 = new Vector3(0f, 0f, start.Z).DistanceTo(new Vector3(0f, 0f, end.Z));
-            int num3 = (int)Math.Round(num / 55f, 0);
-            int num4 = (int)Math.Round(num2 / 30f, 0);
-            Vector3 vector = end - start;
-            Vector3 vector2 = new Vector3(vector.X / (float)num3, vector.Y / (float)num3, vector.Z / (float)num4);
-            float num5 = vector2.X / 4f;
-            float num6 = vector2.Y / 4f;
-            Vector3 vector3 = VectorToAngles(vector);
-            vector3 = new Vector3(0f, vector3.Y, 90f);
-            Entity entity = SpawnLimited("script_origin", new Vector3((start.X + end.X) / 2f, (start.Y + end.Y) / 2f, (start.Z + end.Z) / 2f));
-            for (int i = 0; i < num4; i++)
-            {
-                Entity entity2 = wallTwo2(start + new Vector3(num5, num6, 10f) + new Vector3(0f, 0f, vector2.Z) * i, vector3);
-                entity2.EnableLinkTo();
-                entity2.LinkTo(entity);
-                for (int j = 0; j < num3; j++)
-                {
-                    entity2 = wallTwo2(start + new Vector3(vector2.X, vector2.Y, 0f) * j + new Vector3(0f, 0f, 10f) + new Vector3(0f, 0f, vector2.Z) * i, vector3);
-                    entity2.EnableLinkTo();
-                    entity2.LinkTo(entity);
-                }
-                entity2 = wallTwo2(new Vector3(end.X, end.Y, start.Z) + new Vector3(num5 * -1f, num6 * -1f, 10f) + new Vector3(0f, 0f, vector2.Z) * i, vector3);
-                entity2.EnableLinkTo();
-                entity2.LinkTo(entity);
-            }
-            return entity;
-        }
-
-        public Entity wallTwo2(Vector3 origin, Vector3 angles)
-        {
-            Entity entity = SpawnLimited("script_model", origin);
-            entity.SetModel("com_pallet_2");
-            entity.Angles = angles;
-            entity.CloneBrushModelToScriptModel(_airdropCollision);
-            return entity;
-        }
-        public void hpipe(Vector3 baslangic, Vector3 bitis)
-        {
-            float num = baslangic.DistanceTo(bitis);
-            int num2 = (int)Math.Ceiling(num / 70f);
-            Vector3 vector = new Vector3((baslangic.X - bitis.X) / (float)num2, (baslangic.Y - bitis.Y) / (float)num2, (baslangic.Z - bitis.Z) / (float)num2);
-            Vector3 vector2 = VectorToAngles(baslangic - bitis);
-            Vector3 angles = new Vector3(vector2.X, vector2.Y, vector2.Z);
-            for (int i = 0; i <= num2; i++)
-            {
-                hiddenPipe(bitis + vector * i, angles);
-            }
-        }
-        public Entity hiddenPipe(Vector3 origin, Vector3 angles)
-        {
-            Entity entity = SpawnLimited("script_model", origin);
-            //entity.SetModel("berlin_com_plasticcase_green_big_ru_dirt");
-            entity.Angles = angles;
-            entity.CloneBrushModelToScriptModel(_airdropCollision);
-            return entity;
-        }
-        public void terYap(Vector3 baslangic, Vector3 bitis)
-        {
-            float num = baslangic.DistanceTo(bitis);
-            int num2 = (int)Math.Ceiling(num / 70f);
-            Vector3 vector = new Vector3((baslangic.X - bitis.X) / (float)num2, (baslangic.Y - bitis.Y) / (float)num2, (baslangic.Z - bitis.Z) / (float)num2);
-            Vector3 vector2 = VectorToAngles(baslangic - bitis);
-            Vector3 angles = new Vector3(vector2.X, vector2.Y, vector2.Z);
-            for (int i = 0; i <= num2; i++)
-            {
-                terSeysi(bitis + vector * i, angles);
-            }
-        }
-        public Entity terSeysi(Vector3 origin, Vector3 angles)
-        {
-            Entity entity = SpawnLimited("script_model", origin);
-            entity.SetModel("com_pipe_4x96_gas");
-            entity.Angles = angles;
-            entity.CloneBrushModelToScriptModel(_airdropCollision);
-            return entity;
-        }
-        public Entity ac130(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("vehicle_ac130_coop");
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity airCond(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("ny_rooftop_ac_unit");
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity airCond2(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("berlin_roof_ventbox");
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity barrierLam(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("com_barrier_tall1");
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity roofBra(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("afr_village_wood_support_02");
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity crateRad1(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("com_pallet_2_snow");
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity truckRad(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("vehicle_bm21_mobile_bed_castle_destructible");
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity crateBoot(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("com_pallet_2");
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity crateV1(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("com_pallet");
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity palm(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("pb_front_gate"); //props_common_fence_old_01 
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity trees(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("foliage_cod5_tree_jungle_03_animated");
-            entity.Angles = v;
-            return entity;
-        }
-        public void PipeYap(Vector3 baslangic, Vector3 bitis)
-        {
-            float num = baslangic.DistanceTo(bitis);
-            int num2 = (int)Math.Ceiling(num / 70f);
-            Vector3 vector = new Vector3((baslangic.X - bitis.X) / (float)num2, (baslangic.Y - bitis.Y) / (float)num2, (baslangic.Z - bitis.Z) / (float)num2);
-            Vector3 vector2 = VectorToAngles(baslangic - bitis);
-            Vector3 angles = new Vector3(vector2.X, vector2.Y, vector2.Z);
-            for (int i = 0; i <= num2; i++)
-            {
-                pipeSeysi(bitis + vector * i, angles);
-            }
-        }
-        public Entity pipeSeysi(Vector3 origin, Vector3 angles)
-        {
-            Entity entity = SpawnLimited("script_model", origin);
-            entity.SetModel("com_pipe_8x128_metal_rusted");
-            entity.Angles = angles;
-            entity.CloneBrushModelToScriptModel(_airdropCollision);
-            return entity;
-        }
-
-        public void suntaYap0(Vector3 baslangic, Vector3 bitis)
-        {
-            float num = baslangic.DistanceTo(bitis);
-            int num2 = (int)Math.Ceiling(num / 70f);
-            Vector3 vector = new Vector3((baslangic.X - bitis.X) / (float)num2, (baslangic.Y - bitis.Y) / (float)num2, (baslangic.Z - bitis.Z) / (float)num2);
-            Vector3 vector2 = VectorToAngles(baslangic - bitis);
-            Vector3 angles = new Vector3(vector2.X, vector2.Y, vector2.Z);
-            wToConsole(num2 + " " + num);
-            for (int i = 0; i <= num2; i++)
-            {
-                pipeSeysi(bitis + vector * i, angles);
+                Print("MapEditor: can't load " + map + ": " + e.Message);
             }
         }
 
-        public Entity suntaSeysi(Vector3 origin, Vector3 angles)
+        private void LoadLine(string text)
         {
-            Entity entity = SpawnLimited("script_model", origin);
-            entity.SetModel("ch_corkboard_woodtrim_4x8");
-            entity.Angles = angles;
-            entity.CloneBrushModelToScriptModel(_airdropCollision);
-            return entity;
-        }
-
-        public Entity suntaYap(Vector3 corner1, Vector3 corner2)
-        {
-            float num = corner1.X - corner2.X;
-            if (num < 0f)
-            {
-                num *= -1f;
-            }
-            float num2 = corner1.Y - corner2.Y;
-            if (num2 < 0f)
-            {
-                num2 *= -1f;
-            }
-            int num3 = (int)Math.Round(num / 95f, 0);
-            int num4 = (int)Math.Round(num2 / 45.711f);
-            Vector3 vector = corner2 - corner1;
-            Vector3 vector2 = new Vector3(vector.X / (float)num3, vector.Y / (float)num4, 0f);
-            Entity entity = SpawnLimited("script_origin", new Vector3((corner1.X + corner2.X) / 2f, (corner1.Y + corner2.Y) / 2f, corner1.Z));
-            for (int i = 0; i < num3; i++)
-            {
-                for (int j = 0; j < num4; j++)
-                {
-                    Entity entity2 = suntaSeysi(corner1 + new Vector3(vector2.X, 0f, 0f) * i + new Vector3(0f, vector2.Y, 0f) * j, new Vector3(0f, 0f, 90f));
-                    entity2.EnableLinkTo();
-                    entity2.LinkTo(entity);
-                }
-            }
-            return entity;
-        }
-
-        public Entity dome0(float x, float y, float z)
-        {
-            Entity entity = SpawnLimited("script_model", new Vector3(x, y, z));
-            entity.SetModel("bc_military_comm_tower");
-            entity.Angles = new Vector3(0f, 90f, 0f);
-            return entity;
-        }
-
-        private void fxRed(float x, float y, float z)
-        {
-            int v = Fx("misc/flare_ambient");
-            Entity v2 = SpawnFxLimited(v, new Vector3(x, y, z));
-            TriggerFX(v2);
-            TriggerFX(v2);
-            TriggerFX(v2);
-            TriggerFX(v2);
-            TriggerFX(v2);
-        }
-        private void smokePar(float x, float y, float z)
-        {
-            int v = Fx("smoke/chimney_smoke_large_mp");
-            Entity v2 = SpawnFxLimited(v, new Vector3(x, y, z));
-            TriggerFX(v2);
-            TriggerFX(v2);
-            TriggerFX(v2);
-            TriggerFX(v2);
-            TriggerFX(v2);
-        }
-        private void smokePar1(float x, float y, float z)
-        {
-            int v = Fx("dust/room_dust_200_z150_mp");
-            Entity v2 = SpawnFxLimited(v, new Vector3(x, y, z));
-            TriggerFX(v2);
-            TriggerFX(v2);
-            TriggerFX(v2);
-            TriggerFX(v2);
-            TriggerFX(v2);
-        }
-        private void firePar(float x, float y, float z)
-        {
-            int v = Fx("fire/firelp_med_pm_cheap");
-            Entity v2 = SpawnFxLimited(v, new Vector3(x, y, z));
-            TriggerFX(v2);
-            TriggerFX(v2);
-            TriggerFX(v2);
-            TriggerFX(v2);
-            TriggerFX(v2);
-        }
-        private void firePar1(float x, float y, float z)
-        {
-            int v = Fx("fire/building_hole_embers_mp");
-            Entity v2 = SpawnFxLimited(v, new Vector3(x, y, z));
-            TriggerFX(v2);
-            TriggerFX(v2);
-            TriggerFX(v2);
-            TriggerFX(v2);
-            TriggerFX(v2);
-        }
-        private void fireSea(float x, float y, float z)
-        {
-            int v = Fx("fire/car_fire_mp");
-            Entity v2 = SpawnFxLimited(v, new Vector3(x, y, z));
-            TriggerFX(v2);
-            TriggerFX(v2);
-            TriggerFX(v2);
-            TriggerFX(v2);
-            TriggerFX(v2);
-        }
-
-        public Entity duvarKoy(Vector3 start, Vector3 end)
-        {
-            float num = new Vector3(start.X, start.Y, 0f).DistanceTo(new Vector3(end.X, end.Y, 0f));
-            float num2 = new Vector3(0f, 0f, start.Z).DistanceTo(new Vector3(0f, 0f, end.Z));
-            int num3 = (int)Math.Round(num / 55f, 0);
-            int num4 = (int)Math.Round(num2 / 30f, 0);
-            Vector3 vector = end - start;
-            Vector3 vector2 = new Vector3(vector.X / (float)num3, vector.Y / (float)num3, vector.Z / (float)num4);
-            float num5 = vector2.X / 4f;
-            float num6 = vector2.Y / 4f;
-            Vector3 vector3 = VectorToAngles(vector);
-            vector3 = new Vector3(0f, vector3.Y, 90f);
-            Entity entity = SpawnLimited("script_origin", new Vector3((start.X + end.X) / 2f, (start.Y + end.Y) / 2f, (start.Z + end.Z) / 2f));
-            for (int i = 0; i < num4; i++)
-            {
-                Entity entity2 = dıvarSeyi(start + new Vector3(num5, num6, 10f) + new Vector3(0f, 0f, vector2.Z) * i, vector3);
-                entity2.EnableLinkTo();
-                entity2.LinkTo(entity);
-                for (int j = 0; j < num3; j++)
-                {
-                    entity2 = dıvarSeyi(start + new Vector3(vector2.X, vector2.Y, 0f) * j + new Vector3(0f, 0f, 10f) + new Vector3(0f, 0f, vector2.Z) * i, vector3);
-                    entity2.EnableLinkTo();
-                    entity2.LinkTo(entity);
-                }
-                entity2 = dıvarSeyi(new Vector3(end.X, end.Y, start.Z) + new Vector3(num5 * -1f, num6 * -1f, 10f) + new Vector3(0f, 0f, vector2.Z) * i, vector3);
-                entity2.EnableLinkTo();
-                entity2.LinkTo(entity);
-            }
-            return entity;
-        }
-
-        public Entity dıvarSeyi(Vector3 origin, Vector3 angles)
-        {
-            Entity entity = SpawnLimited("script_model", origin);
-            entity.SetModel("com_plasticcase_trap_friendly");
-            entity.Angles = angles;
-            entity.CloneBrushModelToScriptModel(_airdropCollision);
-            return entity;
-        }
-
-        public void tp(Vector3 enter, Vector3 exit)
-        {
-            int v = Fx("misc/flare_ambient");
-            Entity v2 = SpawnFxLimited(v, enter);
-            TriggerFX(v2);
-            TriggerFX(v2);
-            TriggerFX(v2);
-            TriggerFX(v2);
-            TriggerFX(v2);
-            int v3 = Fx("misc/flare_ambient_green");
-            Entity v4 = SpawnFxLimited(v3, exit);
-            TriggerFX(v4);
-            TriggerFX(v4);
-            TriggerFX(v4);
-            TriggerFX(v4);
-            TriggerFX(v4);
-            Entity entity = SpawnLimited("script_model", enter);
-            entity.SetModel("weapon_light_stick_tactical_bombsquad");
-            Entity entity2 = SpawnLimited("script_model", exit);
-            entity2.SetModel("mil_emergency_flare_mp");
-            // Objective ids are 0..31: "31 - curObjID++" went negative after 32 teleports
-            // (script error) and overlapped with Zipline's ids.
-            int v5 = Common.NextObjectiveId();
-            if (v5 >= 0)
-            {
-                Objective_State(v5, "active");
-                Objective_Position(v5, entity.Origin);
-                Objective_Icon(v5, "cardicon_cod4");
-            }
-            OnInterval(100, delegate
-            {
-                foreach (Entity player in Players)
-                {
-                    if (player.Origin.DistanceTo(enter) <= 50f)
-                    {
-                        player.SetOrigin(exit);
-                    }
-                }
-                return true;
-            });
-        }
-
-        public void htp(Vector3 enter, Vector3 exit)
-        {
-            Entity entity = SpawnLimited("script_model", enter);
-            entity.SetModel("weapon_scavenger_grenadebag");
-            Entity entity2 = SpawnLimited("script_model", exit);
-            entity2.SetModel("");
-            OnInterval(100, delegate
-            {
-                foreach (Entity player in Players)
-                {
-                    if (player.Origin.DistanceTo(enter) <= 50f)
-                    {
-                        player.SetOrigin(exit);
-                    }
-                }
-                return true;
-            });
-        }
-        public void tpp(Vector3 enter, Vector3 exit)
-        {
-            Entity entity = SpawnLimited("script_model", enter);
-            // Objective ids are 0..31: "31 - curObjID++" went negative after 32 teleports
-            // (script error) and overlapped with Zipline's ids.
-            int v5 = Common.NextObjectiveId();
-            if (v5 >= 0)
-            {
-                Objective_State(v5, "active");
-                Objective_Position(v5, entity.Origin);
-                Objective_Icon(v5, "cardicon_cod4");
-            }
-            entity.SetModel(getAlliesFlagModel(mapAdi));
-            Entity entity2 = SpawnLimited("script_model", exit);
-            entity2.SetModel("");
-            OnInterval(100, delegate
-            {
-                foreach (Entity player in Players)
-                {
-                    if (player.Origin.DistanceTo(enter) <= 50f)
-                    {
-                        player.SetOrigin(exit);
-                    }
-                }
-                return true;
-            });
-        }
-        public void htpPl(Vector3 enter, Vector3 exit)
-        {
-            Entity entity = SpawnLimited("script_model", enter);
-            entity.SetModel(""); //food_soda_single01
-            Entity entity2 = SpawnLimited("script_model", exit);
-            entity2.SetModel("");
-            OnInterval(100, delegate
-            {
-                foreach (Entity player in Players)
-                {
-                    if (player.Origin.DistanceTo(enter) <= 50f)
-                    {
-                        player.SetOrigin(exit);
-                    }
-                }
-                return true;
-            });
-        }
-
-        public Entity seatown0(float x, float y, float z)
-        {
-            Entity entity = SpawnLimited("script_model", new Vector3(x, y, z));
-            entity.SetModel("foliage_drygrass_smallsquareclump");
-            entity.Angles = new Vector3(0f, 90f, 0f);
-            return entity;
-        }
-
-        public Entity grass1(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("pipes_metal_vert_128_brick_blue01");
-            entity.Angles = v;
-            return entity;
-        }
-
-        public Entity grass2(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("foliage_afr_grass_tallcluster_01a");
-            entity.Angles = v;
-            return entity;
-        }
-
-        public Entity grass3(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("foliage_grass_flowerplants_squareclump");
-            entity.Angles = v;
-            return entity;
-        }
-
-        public Entity res(float x, float y, float z)
-        {
-            Entity entity = SpawnLimited("script_model", new Vector3(x, y, z));
-            entity.SetModel("ac_prs_mon_eiffel_tower");
-            entity.Angles = new Vector3(0f, 0f, 0f);
-            return entity;
-        }
-
-        public void woodYap(Vector3 baslangic, Vector3 bitis)
-        {
-            float num = baslangic.DistanceTo(bitis);
-            int num2 = (int)Math.Ceiling(num / 70f);
-            Vector3 vector = new Vector3((baslangic.X - bitis.X) / (float)num2, (baslangic.Y - bitis.Y) / (float)num2, (baslangic.Z - bitis.Z) / (float)num2);
-            Vector3 vector2 = VectorToAngles(baslangic - bitis);
-            Vector3 angles = new Vector3(vector2.X, vector2.Y, 90f);
-            for (int i = 0; i <= num2; i++)
-            {
-                woodSeysi(bitis + vector * i, angles);
-            }
-        }
-
-        public Entity woodSeysi(Vector3 origin, Vector3 angles)
-        {
-            Entity entity = SpawnLimited("script_model", origin);
-            entity.SetModel("wood_plank1");
-            entity.Angles = angles;
-            entity.CloneBrushModelToScriptModel(_airdropCollision);
-            return entity;
-        }
-
-        public Entity bakara(float x, float y, float z)
-        {
-            Entity entity = SpawnLimited("script_model", new Vector3(x, y, z));
-            entity.SetModel("com_tower_crane");
-            entity.Angles = new Vector3(0f, 0f, 0f);
-            return entity;
-        }
-
-        public void hRamp(Vector3 top, Vector3 bottom)
-        {
-            float num = top.DistanceTo(bottom);
-            int num2 = (int)Math.Ceiling(num / 30f);
-            Vector3 vector = new Vector3((top.X - bottom.X) / (float)num2, (top.Y - bottom.Y) / (float)num2, (top.Z - bottom.Z) / (float)num2);
-            Vector3 vector2 = VectorToAngles(top - bottom);
-            Vector3 angles = new Vector3(vector2.Z, vector2.Y + 90f, vector2.X);
-            for (int i = 0; i <= num2; i++)
-            {
-                hrampa0(bottom + vector * i, angles);
-            }
-        }
-
-        public Entity hrampa0(Vector3 origin, Vector3 angles)
-        {
-            Entity entity = SpawnLimited("script_model", origin);
-            entity.Angles = angles;
-            entity.CloneBrushModelToScriptModel(_airdropCollision);
-            return entity;
-        }
-
-        public Entity hwall(Vector3 start, Vector3 end)
-        {
-            float num = new Vector3(start.X, start.Y, 0f).DistanceTo(new Vector3(end.X, end.Y, 0f));
-            float num2 = new Vector3(0f, 0f, start.Z).DistanceTo(new Vector3(0f, 0f, end.Z));
-            int num3 = (int)Math.Round(num / 55f, 0);
-            int num4 = (int)Math.Round(num2 / 30f, 0);
-            Vector3 vector = end - start;
-            Vector3 vector2 = new Vector3(vector.X / (float)num3, vector.Y / (float)num3, vector.Z / (float)num4);
-            float num5 = vector2.X / 4f;
-            float num6 = vector2.Y / 4f;
-            Vector3 vector3 = VectorToAngles(vector);
-            vector3 = new Vector3(0f, vector3.Y, 90f);
-            Entity entity = SpawnLimited("script_origin", new Vector3((start.X + end.X) / 2f, (start.Y + end.Y) / 2f, (start.Z + end.Z) / 2f));
-            for (int i = 0; i < num4; i++)
-            {
-                Entity entity2 = hdıvar0(start + new Vector3(num5, num6, 10f) + new Vector3(0f, 0f, vector2.Z) * i, vector3);
-                entity2.EnableLinkTo();
-                entity2.LinkTo(entity);
-                for (int j = 0; j < num3; j++)
-                {
-                    entity2 = hdıvar0(start + new Vector3(vector2.X, vector2.Y, 0f) * j + new Vector3(0f, 0f, 10f) + new Vector3(0f, 0f, vector2.Z) * i, vector3);
-                    entity2.EnableLinkTo();
-                    entity2.LinkTo(entity);
-                }
-                entity2 = hdıvar0(new Vector3(end.X, end.Y, start.Z) + new Vector3(num5 * -1f, num6 * -1f, 10f) + new Vector3(0f, 0f, vector2.Z) * i, vector3);
-                entity2.EnableLinkTo();
-                entity2.LinkTo(entity);
-            }
-            return entity;
-        }
-
-        public Entity hdıvar0(Vector3 origin, Vector3 angles)
-        {
-            Entity entity = SpawnLimited("script_model", origin);
-            entity.Angles = angles;
-            entity.CloneBrushModelToScriptModel(_airdropCollision);
-            return entity;
-        }
-
-        public Entity crate64Rad(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("ch_crate64x64"); //cliffhanger_fence_orange
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity propaneLam(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("com_propane_tank02"); //cliffhanger_fence_orange me_construction_dumpster_close com_industrialtrashbin com_propane_tank02
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity trashCont(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel(getTrashCont(mapAdi));
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity ladderRad(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("com_water_tank1_ladder");
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity ladderDom(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("com_steel_ladder2");
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity lampPar(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("paris_street_lamp_freestanding_03");
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity lampPl(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("berlin_lamp_post_sidewalk_01");
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity treeUnd(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("ug_oak_tree"); //ch_crate48x64
-            entity.Angles = v;
-            return entity;
-        }
-
-        public Entity metallAw(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("berlin_hotel_metalawning_03");
-            entity.Angles = v;
-            return entity;
-        }
-
-        public Entity gerilimHatti(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("com_powerline_tower");
-            entity.Angles = v;
-            return entity;
-        }
-
-        public Entity barier(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("com_barrier_tall1");
-            entity.Angles = v;
-            return entity;
-        }
-
-        private void kirmiziFX(Vector3 vek)
-        {
-            int v = Fx("misc/flare_ambient");
-            Entity v2 = SpawnFxLimited(v, vek);
-            TriggerFX(v2);
-        }
-
-        private void yesilFX(Vector3 vek)
-        {
-            int v = Fx("misc/flare_ambient_green");
-            Entity v2 = SpawnFxLimited(v, vek);
-            TriggerFX(v2);
-        }
-
-        private void alevFX(Vector3 vek)
-        {
-            int v = Fx("fire/firelp_med_pm");
-            Entity v2 = SpawnFxLimited(v, vek);
-            TriggerFX(v2);
-        }
-
-        private void smokeFX(Vector3 vek)
-        {
-            int v = Fx("smoke/thin_black_smoke_s_fast");
-            Entity v2 = SpawnFxLimited(v, vek);
-            TriggerFX(v2);
-        }
-        private void infCardiconU(Vector3 vek)
-        {
-            int v = Common.NextObjectiveId();
-            if (v < 0)
+            if (text.Length == 0 || text.StartsWith("//"))
                 return;
-            Objective_State(v, "active");
-            Objective_Position(v, vek);
-            Objective_Icon(v, "cardicon_biohazard");
+
+            string[] parts = text.Split(':');
+            if (parts.Length < 2 || !_byKey.TryGetValue(parts[0], out EditItem item) || item.Build == null)
+                return;
+
+            string[] vectors = parts[1].Split(';');
+            Vector3 first = ParseVec3(vectors[0]);
+            // Effects and icons only need the first vector.
+            Vector3 second = vectors.Length > 1 ? ParseVec3(vectors[1]) : new Vector3(0, 0, 0);
+
+            item.Build(first, second);
         }
 
-        public Entity blackOver(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("ny_manhattan_building_wall_05_top"); //ny_manhattan_building_wall_05_top
-            entity.Angles = v;
-            return entity;
-        }
-
-        public Entity chairQad(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("dub_restaurant_chair_01");
-            entity.Angles = v;
-            return entity;
-        }
-
-        public Entity windTower(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("qad_vista_windtower_02a"); //qad_fence_glass qad_vista_windtower_02
-            entity.Angles = v;
-            return entity;
-        }
-
-        public void Pipe0Yap(Vector3 baslangic, Vector3 bitis)
-        {
-            float num = baslangic.DistanceTo(bitis);
-            int num2 = (int)Math.Ceiling(num / 60f);
-            Vector3 vector = new Vector3((baslangic.X - bitis.X) / (float)num2, (baslangic.Y - bitis.Y) / (float)num2, (baslangic.Z - bitis.Z) / (float)num2);
-            Vector3 vector2 = VectorToAngles(baslangic - bitis);
-            Vector3 angles = new Vector3(vector2.X, vector2.Y, vector2.Z);
-            for (int i = 0; i <= num2; i++)
-            {
-                pipe0Seysi(bitis + vector * i, angles);
-            }
-        }
-
-        public Entity pipe0Seysi(Vector3 origin, Vector3 angles)
-        {
-            Entity entity = SpawnLimited("script_model", origin);
-            entity.SetModel("com_pipe_4x256_single_metal");
-            entity.Angles = angles;
-            entity.CloneBrushModelToScriptModel(_airdropCollision);
-            return entity;
-        }
-
-        public Entity hfKoy(Vector3 corner1, Vector3 corner2)
-        {
-            float num = corner1.X - corner2.X;
-            if (num < 0f)
-            {
-                num *= -1f;
-            }
-            float num2 = corner1.Y - corner2.Y;
-            if (num2 < 0f)
-            {
-                num2 *= -1f;
-            }
-            int num3 = (int)Math.Round(num / 50f, 0);
-            int num4 = (int)Math.Round(num2 / 30f, 0);
-            Vector3 vector = corner2 - corner1;
-            Vector3 vector2 = new Vector3(vector.X / (float)num3, vector.Y / (float)num4, 0f);
-            Entity entity = SpawnLimited("script_origin", new Vector3((corner1.X + corner2.X) / 2f, (corner1.Y + corner2.Y) / 2f, corner1.Z));
-            for (int i = 0; i < num3; i++)
-            {
-                for (int j = 0; j < num4; j++)
-                {
-                    Entity entity2 = hrampa0(corner1 + new Vector3(vector2.X, 0f, 0f) * i + new Vector3(0f, vector2.Y, 0f) * j, new Vector3(0f, 0f, 0f));
-                    entity2.EnableLinkTo();
-                    entity2.LinkTo(entity);
-                }
-            }
-            return entity;
-        }
-
-        public Entity wpYap(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("afr_corrugated_metal8x8");
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity wbB(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("afr_corrugated_metal2x8");
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity boatAgr(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("com_boat_fishing_1");
-            entity.Angles = v;
-            return entity;
-        }
-
-        public Entity YelbusBurn(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("vehicle_berlin_bus_static_open"); //vehicle_bus_destructible_mp
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity lg3(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("foliage_grass_128_square");
-            entity.Angles = v;
-            return entity;
-        }
-
-        public Entity wp0Yap(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("ug_crate_48x64");
-            entity.Angles = v;
-            return entity;
-        }
-
-        public Entity tow0Yap(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("ug_machinery_cellphone_tower");
-            entity.Angles = v;
-            return entity;
-        }
-
-        public Entity fenceUnd(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("fence_metal_fancy_01"); //fence_metal_fancy_01  payback_sstorm_fence_chainlink (Высокий) me_iron_gate высокой жел забор
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity fenceUnd1(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("payback_sstorm_fence_chainlink"); //fence_metal_fancy_01  payback_sstorm_fence_chainlink (Высокий) me_iron_gate высокой жел забор
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity fenceUnd2(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("ny_barrier_pedestrian_01"); //ny_barrier_pedestrian_01 fence_metal_fancy_01  payback_sstorm_fence_chainlink (Высокий) me_iron_gate высокой жел забор
-            entity.Angles = v;
-            return entity;
-        }
-
-        public Entity awYap(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("paris_awning_02");
-            entity.Angles = v;
-            return entity;
-        }
-
-        public Entity metalYap(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("intro_props_signs_25");
-            entity.Angles = v;
-            return entity;
-        }
-
-        public Entity crateYap(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("ch_crate48x64");
-            entity.Angles = v;
-            return entity;
-        }
-        public Entity airCond3(Vector3 vek, Vector3 v)
-        {
-            Entity entity = SpawnLimited("script_model", vek);
-            entity.SetModel("com_ex_airconditioner");
-            entity.Angles = v;
-            return entity;
-        }
-        private Vector3 parseVec3(string vec3)
+        private static Vector3 ParseVec3(string vec3)
         {
             vec3 = vec3.Replace(" ", string.Empty);
             if (!vec3.StartsWith("(") || !vec3.EndsWith(")"))
-            {
                 throw new IOException("Wrong Edit Detected!");
-            }
-            vec3 = vec3.Replace("(", string.Empty);
-            vec3 = vec3.Replace(")", string.Empty);
-            string[] array = vec3.Split(',');
+
+            string[] array = vec3.Replace("(", string.Empty).Replace(")", string.Empty).Split(',');
             if (array.Length < 3)
-            {
                 throw new IOException("Wrong Edit Detected!");
-            }
+
             // InvariantCulture: on a Russian-locale server "123.45" threw and no map edits loaded.
-            System.Globalization.CultureInfo inv = System.Globalization.CultureInfo.InvariantCulture;
-            return new Vector3(float.Parse(array[0], inv), float.Parse(array[1], inv), float.Parse(array[2], inv));
+            return new Vector3(float.Parse(array[0], Inv), float.Parse(array[1], Inv), float.Parse(array[2], Inv));
         }
 
-        private void ayarDosya()
+        private static string FormatVec3(Vector3 v) =>
+            "(" + v.X.ToString(Inv) + "," + v.Y.ToString(Inv) + "," + v.Z.ToString(Inv) + ")";
+
+        private static void AppendToMapFile(string key, Vector3 first, Vector3 second)
         {
-            // Was a hard-coded "2084" (printed to the log). A new file now gets a random password;
-            // read it from admins.txt.
-            string newPassword = new Random().Next(100000, 1000000).ToString();
-            string[] t = new string[] { "[Password]=" + newPassword };
-            if (!Directory.Exists(anaDizin))
+            // Invariant formatting: on a Russian-locale server "1,5" was written and the comma
+            // broke the file format.
+            File.AppendAllText(MapsDir + MapName + ".txt", Environment.NewLine + key + ": " + FormatVec3(first) + " ; " + FormatVec3(second));
+        }
+
+        // ------------------------------------------------------------------------------------
+        // Password / login
+        // ------------------------------------------------------------------------------------
+
+        private static void LoadPassword()
+        {
+            try
             {
-                Directory.CreateDirectory(anaDizin);
-            }
-            if (!Directory.Exists(anaDizin + "\\maps"))
-            {
-                Directory.CreateDirectory(anaDizin + "\\maps");
-            }
-            // sifre used to stay null in both branches below, and "!mapedit" + null == "!mapedit"
-            // let anyone log in with "!mapedit <anything>".
-            if (!File.Exists(editorDosyasiDizin))
-            {
-                File.Create(editorDosyasiDizin).Close();
-                File.WriteAllLines(editorDosyasiDizin, t);
-                sifre = newPassword;
-            }
-            else if (dosyaBos(editorDosyasiDizin))
-            {
-                File.Delete(editorDosyasiDizin);
-                File.Create(editorDosyasiDizin).Close();
-                File.WriteAllLines(editorDosyasiDizin, t);
-                sifre = newPassword;
-            }
-            else
-            {
-                string[] x = File.ReadAllLines(editorDosyasiDizin);
-                char[] sperate = new char[] { '=' };
-                foreach (var s in x)
+                Directory.CreateDirectory(MapsDir);
+
+                // No hard-coded password: a new (or empty) file gets a random one.
+                if (!File.Exists(PasswordFile) || new FileInfo(PasswordFile).Length == 0)
                 {
-                    if (s.StartsWith("[Password]="))
-                        sifre = s.Split(sperate)[1];
+                    _password = new Random().Next(100000, 1000000).ToString(Inv);
+                    File.WriteAllLines(PasswordFile, new[] { "[Password]=" + _password });
+                    return;
                 }
 
-            }
-        }
-
-        public int satirlar(string dizin)
-        {
-            List<string> list = new List<string>();
-            using (StreamReader streamReader = new StreamReader(dizin))
-            {
-                string item;
-                while ((item = streamReader.ReadLine()) != null)
+                // No "[Password]=" line: password login disabled; admins by GUID can still log in.
+                _password = null;
+                foreach (string line in File.ReadAllLines(PasswordFile))
                 {
-                    list.Add(item);
+                    if (line.StartsWith("[Password]="))
+                        _password = line.Substring("[Password]=".Length);
                 }
             }
-            string[] array = list.ToArray();
-            return array.Length;
+            catch (Exception e)
+            {
+                _password = null;
+                Print("MapEditor: can't read " + PasswordFile + ", password login disabled: " + e.Message);
+            }
         }
 
-        public bool dosyaBos(string dizin)
+        private static bool IsLoggedIn(Entity player) => player.GetFieldOr(LoginField, 0) == 1;
+
+        /// <summary>"!mapedit password", "!mapedit&lt;password&gt;" or "!mapedit" by an admin.</summary>
+        private static bool TryLogin(Entity player, string[] words)
         {
-            if (satirlar(dizin) > 0)
-            {
+            if (!words[0].StartsWith("!mapedit"))
                 return false;
+
+            // Empty/missing password = password login disabled ("!mapedit" + null == "!mapedit"
+            // once let anyone in).
+            bool passwordOk = !string.IsNullOrEmpty(_password)
+                && ((words[0] == "!mapedit" && words.Length > 1 && words[1] == _password) || words[0] == "!mapedit" + _password);
+
+            if (passwordOk || Admins.IsAdmin(player))
+            {
+                player.IPrintLnBold("^2You succesfully loged in");
+                player.SetField(LoginField, 1);
             }
+
             return true;
         }
 
-        private void wToConsole(string s)
-        {
-            EDITOR(s);
-        }
-
-        private void EDITOR(string s)
-        {
-            InfinityScript.Log.Write(LogLevel.All, s);
-        }
-
+        // ------------------------------------------------------------------------------------
+        // Chat commands
+        // ------------------------------------------------------------------------------------
 
         public override void OnSay(Entity player, string playerName, string text)
         {
-            /*System.IO.StreamWriter sw = new System.IO.StreamWriter("DUMP.txt");
+            if (string.IsNullOrEmpty(text) || !player.IsPlayer)
+                return;
 
-            for (int i = 0; i < 2048; i++)
-            {
-                Entity ent = Entity.GetEntity(i);
-                if (player.Origin.DistanceTo(ent.Origin) < 512)
-                    sw.WriteLine(ent.GetField<string>("model"));
-            }
+            string[] words = text.Split(' ');
 
-            sw.Close();*/
+            if (TryLogin(player, words))
+                return;
 
-            string[] array = text.Split(' ');
-            // Empty/missing password = login disabled. array[1] used to throw on a bare "!mapedit".
-            bool passwordSet = !string.IsNullOrEmpty(sifre);
-            if (passwordSet && ((array[0] == "!mapedit" && array.Length > 1 && array[1] == sifre) || (array[0] == "!mapedit" + sifre)))
-            {
-                player.IPrintLnBold("^2You succesfully loged in");
-                player.SetField("samosifre", "1");
-            }
-            if (array[0] == "!vitrina" && !creating)
-            {
-                if (mapAdi == "mp_alpha")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        player.IPrintLnBold("START SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        creating = true;
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This is only in CARBON");
-                }
-            }
-            else if (array[0] == "!vitrina" && creating)
-            {
-                if (mapAdi == "mp_alpha")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        player.IPrintLnBold("END SET: " + player.Origin);
-                        endx = player.Origin.X;
-                        endy = player.Origin.Y;
-                        endz = player.Origin.Z;
-                        creating = false;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "vitrina: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This is only in CARBON");
-                }
-            }
-            if (array[0] == "!wt" && !creating)
-            {
-                if (mapAdi == "mp_mogadishu")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector19 = default(Vector3);
-                        vector19.X = 0f;
-                        vector19.Y = player.Angles.Y;
-                        vector19.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector19.X;
-                        endy = vector19.Y;
-                        endz = vector19.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "wt: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in BAKAARA");
-                }
-            }
-            if (array[0] == "!wts" && !creating)
-            {
-                if (mapAdi == "mp_mogadishu")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector19 = default(Vector3);
-                        vector19.X = 0f;
-                        vector19.Y = player.Angles.Y;
-                        vector19.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector19.X;
-                        endy = vector19.Y;
-                        endz = vector19.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "wts: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in BAKAARA");
-                }
-            }
-            if (array[0] == "!wall2" && !creating)
-            {
-                if (player.GetFieldOr("samosifre", "0") == "1")
-                {
-                    player.IPrintLnBold("START SET: " + player.Origin);
-                    startx = player.Origin.X;
-                    starty = player.Origin.Y;
-                    startz = player.Origin.Z;
-                    creating = true;
-                }
-                else
-                {
-                    player.IPrintLnBold("You need login for mapedit");
-                }
-            }
-            else if (array[0] == "!wall2" && creating)
-            {
-                if (player.GetFieldOr("samosifre", "0") == "1")
-                {
-                    player.IPrintLnBold("END SET: " + player.Origin);
-                    endx = player.Origin.X;
-                    endy = player.Origin.Y;
-                    endz = player.Origin.Z;
-                    creating = false;
-                    File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "wall2: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                }
-                else
-                {
-                    player.IPrintLnBold("You need login for mapedit");
-                }
-            }
-            if (array[0] == "!hpipe" && !creating)
-            {
-                if (player.GetFieldOr("samosifre", "0") == "1")
-                {
-                    player.IPrintLnBold("START SET: " + player.Origin);
-                    startx = player.Origin.X;
-                    starty = player.Origin.Y;
-                    startz = player.Origin.Z;
-                    creating = true;
-                }
-                else
-                {
-                    player.IPrintLnBold("You need login for mapedit");
-                }
-            }
-            else if (array[0] == "!hpipe" && creating)
-            {
-                if (player.GetFieldOr("samosifre", "0") == "1")
-                {
-                    player.IPrintLnBold("END SET: " + player.Origin);
-                    endx = player.Origin.X;
-                    endy = player.Origin.Y;
-                    endz = player.Origin.Z;
-                    creating = false;
-                    File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "hpipe: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                }
-                else
-                {
-                    player.IPrintLnBold("You need login for mapedit");
-                }
-            }
-            if (array[0] == "!pipeTer" && !creating)
-            {
-                if (mapAdi == "mp_terminal_cls")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        player.IPrintLnBold("START SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        creating = true;
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This is only in CARBON");
-                }
-            }
-            else if (array[0] == "!pipeTer" && creating)
-            {
-                if (mapAdi == "mp_terminal_cls")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        player.IPrintLnBold("END SET: " + player.Origin);
-                        endx = player.Origin.X;
-                        endy = player.Origin.Y;
-                        endz = player.Origin.Z;
-                        creating = false;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "pipeTer: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This is only in CARBON");
-                }
-            }
-            if (array[0] == "!turret" && !creating)
-            {
-                if (player.GetFieldOr("samosifre", "0") == "1")
-                {
-                    Vector3 vector15 = default(Vector3);
-                    vector15.X = 0f;
-                    vector15.Y = player.Angles.Y;
-                    vector15.Z = 0f;
-                    player.IPrintLnBold("SET: " + player.Origin);
-                    startx = player.Origin.X;
-                    starty = player.Origin.Y;
-                    startz = player.Origin.Z;
-                    endx = vector15.X;
-                    endy = vector15.Y;
-                    endz = vector15.Z;
-                    File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "turret: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                }
-                else
-                {
-                    player.IPrintLnBold("You need login for mapedit");
-                }
-            }
-            if (array[0] == "!one" && !creating)
-            {
-                if (player.GetFieldOr("samosifre", "0") == "1")
-                {
-                    Vector3 vector15 = default(Vector3);
-                    vector15.X = 0f;
-                    vector15.Y = player.Angles.Y;
-                    vector15.Z = 0f;
-                    player.IPrintLnBold("SET: " + player.Origin);
-                    startx = player.Origin.X;
-                    starty = player.Origin.Y;
-                    startz = player.Origin.Z;
-                    endx = vector15.X;
-                    endy = vector15.Y;
-                    endz = vector15.Z;
-                    File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "one: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                }
-                else
-                {
-                    player.IPrintLnBold("You need login for mapedit");
-                }
-            }
-            if (array[0] == "!oneGreen" && !creating)
-            {
-                if (player.GetFieldOr("samosifre", "0") == "1")
-                {
-                    Vector3 vector15 = default(Vector3);
-                    vector15.X = 0f;
-                    vector15.Y = player.Angles.Y;
-                    vector15.Z = 0f;
-                    player.IPrintLnBold("SET: " + player.Origin);
-                    startx = player.Origin.X;
-                    starty = player.Origin.Y;
-                    startz = player.Origin.Z;
-                    endx = vector15.X;
-                    endy = vector15.Y;
-                    endz = vector15.Z;
-                    File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "oneGreen: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                }
-                else
-                {
-                    player.IPrintLnBold("You need login for mapedit");
-                }
-            }
-            if (array[0] == "!hone" && !creating)
-            {
-                if (player.GetFieldOr("samosifre", "0") == "1")
-                {
-                    Vector3 vector15 = default(Vector3);
-                    vector15.X = 0f;
-                    vector15.Y = player.Angles.Y;
-                    vector15.Z = 0f;
-                    player.IPrintLnBold("SET: " + player.Origin);
-                    startx = player.Origin.X;
-                    starty = player.Origin.Y;
-                    startz = player.Origin.Z;
-                    endx = vector15.X;
-                    endy = vector15.Y;
-                    endz = vector15.Z;
-                    File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "hone: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                }
-                else
-                {
-                    player.IPrintLnBold("You need login for mapedit");
-                }
-            }
-            if (array[0] == "!pharmacy" && !creating)
-            {
-                if (player.GetFieldOr("samosifre", "0") == "1")
-                {
-                    Vector3 vector15 = default(Vector3);
-                    vector15.X = 0f;
-                    vector15.Y = player.Angles.Y;
-                    vector15.Z = 0f;
-                    player.IPrintLnBold("SET: " + player.Origin);
-                    startx = player.Origin.X;
-                    starty = player.Origin.Y;
-                    startz = player.Origin.Z;
-                    endx = vector15.X;
-                    endy = vector15.Y;
-                    endz = vector15.Z;
-                    File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "pharmacy: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                }
-                else
-                {
-                    player.IPrintLnBold("You need login for mapedit");
-                }
-            }
-            if (array[0] == "!airCond3" && !creating)
-            {
-                if (player.GetFieldOr("samosifre", "0") == "1")
-                {
-                    Vector3 vector15 = default(Vector3);
-                    vector15.X = 0f;
-                    vector15.Y = player.Angles.Y;
-                    vector15.Z = 0f;
-                    player.IPrintLnBold("SET: " + player.Origin);
-                    startx = player.Origin.X;
-                    starty = player.Origin.Y;
-                    startz = player.Origin.Z;
-                    endx = vector15.X;
-                    endy = vector15.Y;
-                    endz = vector15.Z;
-                    File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "airCond3: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                }
-                else
-                {
-                    player.IPrintLnBold("You need login for mapedit");
-                }
-            }
-            if (array[0] == "!crater" && !creating)
-            {
-                if (player.GetFieldOr("samosifre", "0") == "1")
-                {
-                    Vector3 vector15 = default(Vector3);
-                    vector15.X = 0f;
-                    vector15.Y = player.Angles.Y;
-                    vector15.Z = 0f;
-                    player.IPrintLnBold("SET: " + player.Origin);
-                    startx = player.Origin.X;
-                    starty = player.Origin.Y;
-                    startz = player.Origin.Z;
-                    endx = vector15.X;
-                    endy = vector15.Y;
-                    endz = vector15.Z;
-                    File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "crater: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                }
-                else
-                {
-                    player.IPrintLnBold("You need login for mapedit");
-                }
-            }
-            if (array[0] == "!cratev" && !creating)
-            {
-                if (player.GetFieldOr("samosifre", "0") == "1")
-                {
-                    Vector3 vector15 = default(Vector3);
-                    vector15.X = 0f;
-                    vector15.Y = player.Angles.Y;
-                    vector15.Z = 0f;
-                    player.IPrintLnBold("SET: " + player.Origin);
-                    startx = player.Origin.X;
-                    starty = player.Origin.Y;
-                    startz = player.Origin.Z;
-                    endx = vector15.X;
-                    endy = vector15.Y;
-                    endz = vector15.Z;
-                    File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "cratev: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                }
-                else
-                {
-                    player.IPrintLnBold("You need login for mapedit");
-                }
-            }
-            if (array[0] == "!cratev1" && !creating)
-            {
-                if (player.GetFieldOr("samosifre", "0") == "1")
-                {
-                    Vector3 vector15 = default(Vector3);
-                    vector15.X = 0f;
-                    vector15.Y = player.Angles.Y;
-                    vector15.Z = 0f;
-                    player.IPrintLnBold("SET: " + player.Origin);
-                    startx = player.Origin.X;
-                    starty = player.Origin.Y;
-                    startz = player.Origin.Z;
-                    endx = vector15.X;
-                    endy = vector15.Y;
-                    endz = vector15.Z;
-                    File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "cratev1: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                }
-                else
-                {
-                    player.IPrintLnBold("You need login for mapedit");
-                }
-            }
-            if (array[0] == "!flb" && !creating)
-            {
-                if (player.GetFieldOr("samosifre", "0") == "1")
-                {
-                    player.IPrintLnBold("START SET: " + player.Origin);
-                    startx = player.Origin.X;
-                    starty = player.Origin.Y;
-                    startz = player.Origin.Z;
-                    creating = true;
-                }
-                else
-                {
-                    player.IPrintLnBold("You need login for mapedit");
-                }
-            }
-            else if (array[0] == "!flb" && creating)
-            {
-                if (player.GetFieldOr("samosifre", "0") == "1")
-                {
-                    player.IPrintLnBold("END SET: " + player.Origin);
-                    endx = player.Origin.X;
-                    endy = player.Origin.Y;
-                    endz = player.Origin.Z;
-                    creating = false;
-                    File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "flb: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                }
-                else
-                {
-                    player.IPrintLnBold("You need login for mapedit");
-                }
-            }
-            if (array[0] == "!trees" && !creating)
-            {
-                if (mapAdi == "mp_bravo")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector5 = default(Vector3);
-                        vector5.X = 0f;
-                        vector5.Y = player.Angles.Y;
-                        vector5.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector5.X;
-                        endy = vector5.Y;
-                        endz = vector5.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "trees: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in INTERCHANGE");
-                }
-            }
-            if (array[0] == "!palm" && !creating)
-            {
-                if (mapAdi == "mp_bravo")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector5 = default(Vector3);
-                        vector5.X = 0f;
-                        vector5.Y = player.Angles.Y;
-                        vector5.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector5.X;
-                        endy = vector5.Y;
-                        endz = vector5.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "palm: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in INTERCHANGE");
-                }
-            }
-            if (array[0] == "!ac130" && !creating)
-            {
-                if (player.GetFieldOr("samosifre", "0") == "1")
-                {
-                    Vector3 vector15 = default(Vector3);
-                    vector15.X = 0f;
-                    vector15.Y = player.Angles.Y;
-                    vector15.Z = 0f;
-                    player.IPrintLnBold("SET: " + player.Origin);
-                    startx = player.Origin.X;
-                    starty = player.Origin.Y;
-                    startz = player.Origin.Z;
-                    endx = vector15.X;
-                    endy = vector15.Y;
-                    endz = vector15.Z;
-                    File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "ac130: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                }
-                else
-                {
-                    player.IPrintLnBold("You need login for mapedit");
-                }
-            }
-            if (array[0] == "!airCond" && !creating)
-            {
-                if (mapAdi == "mp_seatown")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector15 = default(Vector3);
-                        vector15.X = 0f;
-                        vector15.Y = player.Angles.Y;
-                        vector15.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector15.X;
-                        endy = vector15.Y;
-                        endz = vector15.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "airCond: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This is only in Seatown");
-                }
-            }
-            if (array[0] == "!airCond2" && !creating)
-            {
-                if (mapAdi == "mp_seatown")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector15 = default(Vector3);
-                        vector15.X = 0f;
-                        vector15.Y = player.Angles.Y;
-                        vector15.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector15.X;
-                        endy = vector15.Y;
-                        endz = vector15.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "airCond2: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This is only in Seatown");
-                }
-            }
-            if (array[0] == "!barrierLam" && !creating)
-            {
-                if (mapAdi == "mp_lambeth")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector15 = default(Vector3);
-                        vector15.X = 0f;
-                        vector15.Y = player.Angles.Y;
-                        vector15.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector15.X;
-                        endy = vector15.Y;
-                        endz = vector15.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "barrierLam: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This is only in Seatown");
-                }
-            }
-            if (array[0] == "!roofBra" && !creating)
-            {
-                if (mapAdi == "mp_bravo")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector15 = default(Vector3);
-                        vector15.X = 0f;
-                        vector15.Y = player.Angles.Y;
-                        vector15.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector15.X;
-                        endy = vector15.Y;
-                        endz = vector15.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "roofBra: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This is only in Seatown");
-                }
-            }
-            if (array[0] == "!crater1" && !creating)
-            {
-                if (player.GetFieldOr("samosifre", "0") == "1")
-                {
-                    Vector3 vector15 = default(Vector3);
-                    vector15.X = 0f;
-                    vector15.Y = player.Angles.Y;
-                    vector15.Z = 0f;
-                    player.IPrintLnBold("SET: " + player.Origin);
-                    startx = player.Origin.X;
-                    starty = player.Origin.Y;
-                    startz = player.Origin.Z;
-                    endx = vector15.X;
-                    endy = vector15.Y;
-                    endz = vector15.Z;
-                    File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "crater1: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                }
-                else
-                {
-                    player.IPrintLnBold("You need login for mapedit");
-                }
-            }
-            if (array[0] == "!truckRad" && !creating)
-            {
-                if (player.GetFieldOr("samosifre", "0") == "1")
-                {
-                    Vector3 vector15 = default(Vector3);
-                    vector15.X = 0f;
-                    vector15.Y = player.Angles.Y;
-                    vector15.Z = 0f;
-                    player.IPrintLnBold("SET: " + player.Origin);
-                    startx = player.Origin.X;
-                    starty = player.Origin.Y;
-                    startz = player.Origin.Z;
-                    endx = vector15.X;
-                    endy = vector15.Y;
-                    endz = vector15.Z;
-                    File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "truckRad: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                }
-                else
-                {
-                    player.IPrintLnBold("You need login for mapedit");
-                }
-            }
-            if (array[0] == "!craterBoot" && !creating)
-            {
-                if (player.GetFieldOr("samosifre", "0") == "1")
-                {
-                    Vector3 vector15 = default(Vector3);
-                    vector15.X = 0f;
-                    vector15.Y = player.Angles.Y;
-                    vector15.Z = 0f;
-                    player.IPrintLnBold("SET: " + player.Origin);
-                    startx = player.Origin.X;
-                    starty = player.Origin.Y;
-                    startz = player.Origin.Z;
-                    endx = vector15.X;
-                    endy = vector15.Y;
-                    endz = vector15.Z;
-                    File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "craterBoot: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                }
-                else
-                {
-                    player.IPrintLnBold("You need login for mapedit");
-                }
-            }
-            if (array[0] == "!hwall" && !creating)
-            {
-                if (player.GetFieldOr("samosifre", "0") == "1")
-                {
-                    player.IPrintLnBold("START SET: " + player.Origin);
-                    startx = player.Origin.X;
-                    starty = player.Origin.Y;
-                    startz = player.Origin.Z;
-                    creating = true;
-                }
-                else
-                {
-                    player.IPrintLnBold("You need login for mapedit");
-                }
-            }
-            else if (array[0] == "!hwall" && creating)
-            {
-                if (player.GetFieldOr("samosifre", "0") == "1")
-                {
-                    player.IPrintLnBold("END SET: " + player.Origin);
-                    endx = player.Origin.X;
-                    endy = player.Origin.Y;
-                    endz = player.Origin.Z;
-                    creating = false;
-                    File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "hwall: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                }
-                else
-                {
-                    player.IPrintLnBold("You need login for mapedit");
-                }
-            }
-            if (array[0] == "!hf" && !creating)
-            {
-                if (player.GetFieldOr("samosifre", "0") == "1")
-                {
-                    player.IPrintLnBold("START SET: " + player.Origin);
-                    startx = player.Origin.X;
-                    starty = player.Origin.Y;
-                    startz = player.Origin.Z;
-                    creating = true;
-                }
-                else
-                {
-                    player.IPrintLnBold("You need login for mapedit");
-                }
-            }
-            else if (array[0] == "!hf" && creating)
-            {
-                if (player.GetFieldOr("samosifre", "0") == "1")
-                {
-                    player.IPrintLnBold("END SET: " + player.Origin);
-                    endx = player.Origin.X;
-                    endy = player.Origin.Y;
-                    endz = player.Origin.Z;
-                    creating = false;
-                    File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "hf: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                }
-                else
-                {
-                    player.IPrintLnBold("You need login for mapedit");
-                }
-            }
-            if (array[0] == "!hramp" && !creating)
-            {
-                if (player.GetFieldOr("samosifre", "0") == "1")
-                {
-                    player.IPrintLnBold("START SET: " + player.Origin);
-                    startx = player.Origin.X;
-                    starty = player.Origin.Y;
-                    startz = player.Origin.Z;
-                    creating = true;
-                }
-                else
-                {
-                    player.IPrintLnBold("You need login for mapedit");
-                }
-            }
-            else if (array[0] == "!hramp" && creating)
-            {
-                if (player.GetFieldOr("samosifre", "0") == "1")
-                {
-                    player.IPrintLnBold("END SET: " + player.Origin);
-                    endx = player.Origin.X;
-                    endy = player.Origin.Y;
-                    endz = player.Origin.Z;
-                    creating = false;
-                    File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "hramp: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                }
-                else
-                {
-                    player.IPrintLnBold("You need login for mapedit");
-                }
-            }
-            if (array[0] == "!wall" && !creating)
-            {
-                if (player.GetFieldOr("samosifre", "0") == "1")
-                {
-                    player.IPrintLnBold("START SET: " + player.Origin);
-                    startx = player.Origin.X;
-                    starty = player.Origin.Y;
-                    startz = player.Origin.Z;
-                    creating = true;
-                }
-                else
-                {
-                    player.IPrintLnBold("You need login for mapedit");
-                }
-            }
-            else if (array[0] == "!wall" && creating)
-            {
-                if (player.GetFieldOr("samosifre", "0") == "1")
-                {
-                    player.IPrintLnBold("END SET: " + player.Origin);
-                    endx = player.Origin.X;
-                    endy = player.Origin.Y;
-                    endz = player.Origin.Z;
-                    creating = false;
-                    File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "wall: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                }
-                else
-                {
-                    player.IPrintLnBold("You need login for mapedit");
-                }
-            }
-            if (array[0] == "!pipe" && !creating)
-            {
-                if (mapAdi == "mp_carbon")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        player.IPrintLnBold("START SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        creating = true;
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This is only in CARBON");
-                }
-            }
-            else if (array[0] == "!pipe" && creating)
-            {
-                if (mapAdi == "mp_carbon")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        player.IPrintLnBold("END SET: " + player.Origin);
-                        endx = player.Origin.X;
-                        endy = player.Origin.Y;
-                        endz = player.Origin.Z;
-                        creating = false;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "pipe: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This is only in CARBON");
-                }
-            }
-            if (array[0] == "!wood" && !creating)
-            {
-                if (mapAdi == "mp_mogadishu")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        player.IPrintLnBold("START SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        creating = true;
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This is only in BAAKARA");
-                }
-            }
-            else if (array[0] == "!wood" && creating)
-            {
-                if (mapAdi == "mp_mogadishu")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        player.IPrintLnBold("END SET: " + player.Origin);
-                        endx = player.Origin.X;
-                        endy = player.Origin.Y;
-                        endz = player.Origin.Z;
-                        creating = false;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "wood: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This is only in BAAKARA");
-                }
-            }
-            if (array[0] == "!hardboard" && !creating)
-            {
-                if (mapAdi == "mp_carbon")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        player.IPrintLnBold("START SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        creating = true;
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This is only in CARBON");
-                }
-            }
-            else if (array[0] == "!hardboard" && creating)
-            {
-                if (mapAdi == "mp_carbon")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        player.IPrintLnBold("END SET: " + player.Origin);
-                        endx = player.Origin.X;
-                        endy = player.Origin.Y;
-                        endz = player.Origin.Z;
-                        creating = false;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "hardboard: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This is only in CARBON");
-                }
-            }
-            if (array[0] == "!tp" && !creating)
-            {
-                if (player.GetFieldOr("samosifre", "0") == "1")
-                {
-                    player.IPrintLnBold("START SET: " + player.Origin);
-                    startx = player.Origin.X;
-                    starty = player.Origin.Y;
-                    startz = player.Origin.Z;
-                    creating = true;
-                }
-                else
-                {
-                    player.IPrintLnBold("You need login for mapedit");
-                }
-            }
-            else if (array[0] == "!tp" && creating)
-            {
-                if (player.GetFieldOr("samosifre", "0") == "1")
-                {
-                    player.IPrintLnBold("END SET: " + player.Origin);
-                    endx = player.Origin.X;
-                    endy = player.Origin.Y;
-                    endz = player.Origin.Z;
-                    creating = false;
-                    File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "tp: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                }
-                else
-                {
-                    player.IPrintLnBold("You need login for mapedit");
-                }
-            }
-            if (array[0] == "!htp" && !creating)
-            {
-                if (player.GetFieldOr("samosifre", "0") == "1")
-                {
-                    player.IPrintLnBold("START SET: " + player.Origin);
-                    startx = player.Origin.X;
-                    starty = player.Origin.Y;
-                    startz = player.Origin.Z;
-                    creating = true;
-                }
-                else
-                {
-                    player.IPrintLnBold("You need login for mapedit");
-                }
-            }
-            else if (array[0] == "!htp" && creating)
-            {
-                if (player.GetFieldOr("samosifre", "0") == "1")
-                {
-                    player.IPrintLnBold("END SET: " + player.Origin);
-                    endx = player.Origin.X;
-                    endy = player.Origin.Y;
-                    endz = player.Origin.Z;
-                    creating = false;
-                    File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "htp: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                }
-                else
-                {
-                    player.IPrintLnBold("You need login for mapedit");
-                }
-            }
-            if (array[0] == "!tpp" && !creating)
-            {
-                if (player.GetFieldOr("samosifre", "0") == "1")
-                {
-                    player.IPrintLnBold("START SET: " + player.Origin);
-                    startx = player.Origin.X;
-                    starty = player.Origin.Y;
-                    startz = player.Origin.Z;
-                    creating = true;
-                }
-                else
-                {
-                    player.IPrintLnBold("You need login for mapedit");
-                }
-            }
-            else if (array[0] == "!tpp" && creating)
-            {
-                if (player.GetFieldOr("samosifre", "0") == "1")
-                {
-                    player.IPrintLnBold("END SET: " + player.Origin);
-                    endx = player.Origin.X;
-                    endy = player.Origin.Y;
-                    endz = player.Origin.Z;
-                    creating = false;
-                    File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "tpp: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                }
-                else
-                {
-                    player.IPrintLnBold("You need login for mapedit");
-                }
-            }
-            if (array[0] == "!htpPl" && !creating)
-            {
-                if (player.GetFieldOr("samosifre", "0") == "1")
-                {
-                    player.IPrintLnBold("START SET: " + player.Origin);
-                    startx = player.Origin.X;
-                    starty = player.Origin.Y;
-                    startz = player.Origin.Z;
-                    creating = true;
-                }
-                else
-                {
-                    player.IPrintLnBold("You need login for mapedit");
-                }
-            }
-            else if (array[0] == "!htpPl" && creating)
-            {
-                if (player.GetFieldOr("samosifre", "0") == "1")
-                {
-                    player.IPrintLnBold("END SET: " + player.Origin);
-                    endx = player.Origin.X;
-                    endy = player.Origin.Y;
-                    endz = player.Origin.Z;
-                    creating = false;
-                    File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "htpPl: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                }
-                else
-                {
-                    player.IPrintLnBold("You need login for mapedit");
-                }
-            }
-            if (array[0] == "!a" && !creating)
-            {
-                if (player.GetFieldOr("samosifre", "0") == "1")
-                {
-                    Vector3 vector = default(Vector3);
-                    vector.X = 0f;
-                    vector.Y = player.Angles.Y;
-                    vector.Z = 0f;
-                    player.IPrintLnBold("SET: " + player.Origin);
-                    startx = player.Origin.X;
-                    starty = player.Origin.Y;
-                    startz = player.Origin.Z;
-                    endx = vector.X;
-                    endy = vector.Y;
-                    endz = vector.Z;
-                    File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "a: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                }
-                else
-                {
-                    player.IPrintLnBold("You need login for mapedit");
-                }
-            }
-            if (array[0] == "!grass1" && !creating)
-            {
-                if (mapAdi == "mp_seatown")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector2 = default(Vector3);
-                        vector2.X = 0f;
-                        vector2.Y = player.Angles.Y;
-                        vector2.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector2.X;
-                        endy = vector2.Y;
-                        endz = vector2.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "grass1: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in SEATOWN");
-                }
-            }
-            if (array[0] == "!grass3" && !creating)
-            {
-                if (mapAdi == "mp_seatown")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector3 = default(Vector3);
-                        vector3.X = 0f;
-                        vector3.Y = player.Angles.Y;
-                        vector3.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector3.X;
-                        endy = vector3.Y;
-                        endz = vector3.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "grass3: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in SEATOWN");
-                }
-            }
-            if (array[0] == "!grass2" && !creating)
-            {
-                if (mapAdi == "mp_seatown")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector4 = default(Vector3);
-                        vector4.X = 0f;
-                        vector4.Y = player.Angles.Y;
-                        vector4.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector4.X;
-                        endy = vector4.Y;
-                        endz = vector4.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "grass2: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in SEATOWN");
-                }
-            }
-            if (array[0] == "!crate64Rad" && !creating)
-            {
-                if (mapAdi == "mp_radar")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector5 = default(Vector3);
-                        vector5.X = 0f;
-                        vector5.Y = player.Angles.Y;
-                        vector5.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector5.X;
-                        endy = vector5.Y;
-                        endz = vector5.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "crate64Rad: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in INTERCHANGE");
-                }
-            }
-            if (array[0] == "!propaneLam" && !creating)
-            {
-                if (mapAdi == "mp_lambeth")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector5 = default(Vector3);
-                        vector5.X = 0f;
-                        vector5.Y = player.Angles.Y;
-                        vector5.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector5.X;
-                        endy = vector5.Y;
-                        endz = vector5.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "propaneLam: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in INTERCHANGE");
-                }
-            }
-            if (array[0] == "!trashCont" && !creating)
-            {
-                if (player.GetFieldOr("samosifre", "0") == "1")
-                {
-                    Vector3 vector5 = default(Vector3);
-                    vector5.X = 0f;
-                    vector5.Y = player.Angles.Y;
-                    vector5.Z = 0f;
-                    player.IPrintLnBold("SET: " + player.Origin);
-                    startx = player.Origin.X;
-                    starty = player.Origin.Y;
-                    startz = player.Origin.Z;
-                    endx = vector5.X;
-                    endy = vector5.Y;
-                    endz = vector5.Z;
-                    File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "trashCont: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                }
-                else
-                {
-                    player.IPrintLnBold("You need login for mapedit");
-                }
-            }
+            if (!words[0].StartsWith("!") || !_byCommand.TryGetValue(words[0].Substring(1), out EditItem item))
+                return;
 
-            if (array[0] == "!ladderRad" && !creating)
-            {
-                if (mapAdi == "mp_radar")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector6 = default(Vector3);
-                        vector6.X = 0f;
-                        vector6.Y = player.Angles.Y;
-                        vector6.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector6.X;
-                        endy = vector6.Y;
-                        endz = vector6.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "ladderRad: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in INTERCHANGE");
-                }
-            }
-            if (array[0] == "!ladderDom" && !creating)
-            {
-                if (mapAdi == "mp_dome")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector6 = default(Vector3);
-                        vector6.X = 0f;
-                        vector6.Y = player.Angles.Y;
-                        vector6.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector6.X;
-                        endy = vector6.Y;
-                        endz = vector6.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "ladderDom: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in INTERCHANGE");
-                }
-            }
-            if (array[0] == "!lampPar" && !creating)
-            {
-                if (mapAdi == "mp_paris")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector6 = default(Vector3);
-                        vector6.X = 0f;
-                        vector6.Y = player.Angles.Y;
-                        vector6.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector6.X;
-                        endy = vector6.Y;
-                        endz = vector6.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "lampPar: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in INTERCHANGE");
-                }
-            }
-            if (array[0] == "!lampPl" && !creating)
-            {
-                if (mapAdi == "mp_plaza2")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector6 = default(Vector3);
-                        vector6.X = 0f;
-                        vector6.Y = player.Angles.Y;
-                        vector6.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector6.X;
-                        endy = vector6.Y;
-                        endz = vector6.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "lampPl: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in INTERCHANGE");
-                }
-            }
-            if (array[0] == "!treeUnd" && !creating)
-            {
-                if (mapAdi == "mp_underground")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector7 = default(Vector3);
-                        vector7.X = 0f;
-                        vector7.Y = player.Angles.Y;
-                        vector7.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector7.X;
-                        endy = vector7.Y;
-                        endz = vector7.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "treeUnd: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in INTERCHANGE");
-                }
-            }
-            if (array[0] == "!metallAw" && !creating)
-            {
-                if (mapAdi == "mp_italy")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector8 = default(Vector3);
-                        vector8.X = 0f;
-                        vector8.Y = player.Angles.Y;
-                        vector8.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector8.X;
-                        endy = vector8.Y;
-                        endz = vector8.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "metallAw: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in INTERCHANGE");
-                }
-            }
-            if (array[0] == "!elek" && !creating)
-            {
-                if (mapAdi == "mp_interchange")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector9 = default(Vector3);
-                        vector9.X = 0f;
-                        vector9.Y = player.Angles.Y;
-                        vector9.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector9.X;
-                        endy = vector9.Y;
-                        endz = vector9.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "inter_el: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in INTERCHANGE");
-                }
-            }
-            if (array[0] == "!bar" && !creating)
-            {
-                if (mapAdi == "mp_interchange")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector10 = default(Vector3);
-                        vector10.X = 0f;
-                        vector10.Y = player.Angles.Y;
-                        vector10.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector10.X;
-                        endy = vector10.Y;
-                        endz = vector10.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "inter_bar: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in INTERCHANGE");
-                }
-            }
-            if (array[0] == "!tacred" && !creating)
-            {
-                if (player.GetFieldOr("samosifre", "0") == "1")
-                {
-                    Vector3 vector11 = default(Vector3);
-                    vector11.X = 0f;
-                    vector11.Y = player.Angles.Y;
-                    vector11.Z = 0f;
-                    player.IPrintLnBold("SET: " + player.Origin);
-                    startx = player.Origin.X;
-                    starty = player.Origin.Y;
-                    startz = player.Origin.Z;
-                    endx = vector11.X;
-                    endy = vector11.Y;
-                    endz = vector11.Z;
-                    File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "tacred: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                }
-                else
-                {
-                    player.IPrintLnBold("You need login for mapedit");
-                }
-            }
-            if (array[0] == "!tacgreen" && !creating)
-            {
-                if (player.GetFieldOr("samosifre", "0") == "1")
-                {
-                    Vector3 vector12 = default(Vector3);
-                    vector12.X = 0f;
-                    vector12.Y = player.Angles.Y;
-                    vector12.Z = 0f;
-                    player.IPrintLnBold("SET: " + player.Origin);
-                    startx = player.Origin.X;
-                    starty = player.Origin.Y;
-                    startz = player.Origin.Z;
-                    endx = vector12.X;
-                    endy = vector12.Y;
-                    endz = vector12.Z;
-                    File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "tacgreen: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                }
-                else
-                {
-                    player.IPrintLnBold("You need login for mapedit");
-                }
-            }
-            if (array[0] == "!flame" && !creating)
-            {
-                if (mapAdi == "mp_interchange")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector13 = default(Vector3);
-                        vector13.X = 0f;
-                        vector13.Y = player.Angles.Y;
-                        vector13.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector13.X;
-                        endy = vector13.Y;
-                        endz = vector13.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "flame: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in INTERCHANGE");
-                }
-            }
-            if (array[0] == "!smoke" && !creating)
-            {
-                if (mapAdi == "mp_interchange")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector14 = default(Vector3);
-                        vector14.X = 0f;
-                        vector14.Y = player.Angles.Y;
-                        vector14.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector14.X;
-                        endy = vector14.Y;
-                        endz = vector14.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "smoke: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in INTERCHANGE");
-                }
-            }
-            /*if (array[0] == "!smokePar" && !creating)
-            {
-                if (mapAdi == "mp_paris")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector14 = default(Vector3);
-                        vector14.X = 0f;
-                        vector14.Y = player.Angles.Y;
-                        vector14.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector14.X;
-                        endy = vector14.Y;
-                        endz = vector14.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "smokePar: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in INTERCHANGE");
-                }
-            }
-            if (array[0] == "!smokePar1" && !creating)
-            {
-                if (mapAdi == "mp_paris")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector14 = default(Vector3);
-                        vector14.X = 0f;
-                        vector14.Y = player.Angles.Y;
-                        vector14.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector14.X;
-                        endy = vector14.Y;
-                        endz = vector14.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "smokePar1: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in INTERCHANGE");
-                }
-            }
-            if (array[0] == "!firePar" && !creating)
-            {
-                if (mapAdi == "mp_paris")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector14 = default(Vector3);
-                        vector14.X = 0f;
-                        vector14.Y = player.Angles.Y;
-                        vector14.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector14.X;
-                        endy = vector14.Y;
-                        endz = vector14.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "firePar: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in INTERCHANGE");
-                }
-            }
-            if (array[0] == "!firePar1" && !creating)
-            {
-                if (mapAdi == "mp_paris")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector14 = default(Vector3);
-                        vector14.X = 0f;
-                        vector14.Y = player.Angles.Y;
-                        vector14.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector14.X;
-                        endy = vector14.Y;
-                        endz = vector14.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "firePar1: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in INTERCHANGE");
-                }
-            }*/
-            if (array[0] == "!c_inf" && !creating)
-            {
-                if (player.GetFieldOr("samosifre", "0") == "1")
-                {
-                    Vector3 vector15 = default(Vector3);
-                    vector15.X = 0f;
-                    vector15.Y = player.Angles.Y;
-                    vector15.Z = 0f;
-                    player.IPrintLnBold("SET: " + player.Origin);
-                    startx = player.Origin.X;
-                    starty = player.Origin.Y;
-                    startz = player.Origin.Z;
-                    endx = vector15.X;
-                    endy = vector15.Y;
-                    endz = vector15.Z;
-                    File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "c_inf: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                }
-                else
-                {
-                    player.IPrintLnBold("You need login for mapedit");
-                }
-            }
-            if (array[0] == "!blackOver" && !creating)
-            {
-                if (mapAdi == "mp_overwatch")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector16 = default(Vector3);
-                        vector16.X = 0f;
-                        vector16.Y = player.Angles.Y;
-                        vector16.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector16.X;
-                        endy = vector16.Y;
-                        endz = vector16.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "blackOver: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in HARDHAT");
-                }
-            }
-            if (array[0] == "!windTower" && !creating)
-            {
-                if (mapAdi == "mp_qadeem")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector17 = default(Vector3);
-                        vector17.X = 0f;
-                        vector17.Y = player.Angles.Y;
-                        vector17.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector17.X;
-                        endy = vector17.Y;
-                        endz = vector17.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "windTower: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in HARDHAT");
-                }
-            }
-            if (array[0] == "!chairQad" && !creating)
-            {
-                if (mapAdi == "mp_qadeem")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector18 = default(Vector3);
-                        vector18.X = 0f;
-                        vector18.Y = player.Angles.Y;
-                        vector18.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector18.X;
-                        endy = vector18.Y;
-                        endz = vector18.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "chairQad: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in HARDHAT");
-                }
-            }
-            if (array[0] == "!pipe0" && !creating)
-            {
-                if (mapAdi == "mp_hardhat")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        player.IPrintLnBold("START SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        creating = true;
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This is only in HARDHAT");
-                }
-            }
-            else if (array[0] == "!pipe0" && creating)
-            {
-                if (mapAdi == "mp_hardhat")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        player.IPrintLnBold("END SET: " + player.Origin);
-                        endx = player.Origin.X;
-                        endy = player.Origin.Y;
-                        endz = player.Origin.Z;
-                        creating = false;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "pipe0: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This is only in HARDHAT");
-                }
-            }
-            if (array[0] == "!wb" && !creating)
-            {
-                if (mapAdi == "mp_mogadishu")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector19 = default(Vector3);
-                        vector19.X = 0f;
-                        vector19.Y = player.Angles.Y;
-                        vector19.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector19.X;
-                        endy = vector19.Y;
-                        endz = vector19.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "wb: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in BAKAARA");
-                }
-            }
-            if (array[0] == "!wbB" && !creating)
-            {
-                if (mapAdi == "mp_mogadishu")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector19 = default(Vector3);
-                        vector19.X = 0f;
-                        vector19.Y = player.Angles.Y;
-                        vector19.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector19.X;
-                        endy = vector19.Y;
-                        endz = vector19.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "wbB: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in BAKAARA");
-                }
-            }
-            if (array[0] == "!bus" && !creating)
-            {
-                if (player.GetFieldOr("samosifre", "0") == "1")
-                {
-                    Vector3 vector19 = default(Vector3);
-                    vector19.X = 0f;
-                    vector19.Y = player.Angles.Y;
-                    vector19.Z = 0f;
-                    player.IPrintLnBold("SET: " + player.Origin);
-                    startx = player.Origin.X;
-                    starty = player.Origin.Y;
-                    startz = player.Origin.Z;
-                    endx = vector19.X;
-                    endy = vector19.Y;
-                    endz = vector19.Z;
-                    File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "bus: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                }
-                else
-                {
-                    player.IPrintLnBold("You need login for mapedit");
-                }
-            }
+            // A one-point command is ignored while a two-point object is being placed.
+            if (item.Input == InputKind.Point && _creating)
+                return;
 
-            if (array[0] == "!tire" && !creating)
+            if (item.Maps.Length > 0 && Array.IndexOf(item.Maps, MapName) < 0)
             {
-                if (player.GetFieldOr("samosifre", "0") == "1")
-                {
-                    Vector3 vector19 = default(Vector3);
-                    vector19.X = 0f;
-                    vector19.Y = player.Angles.Y;
-                    vector19.Z = 0f;
-                    player.IPrintLnBold("SET: " + player.Origin);
-                    startx = player.Origin.X;
-                    starty = player.Origin.Y;
-                    startz = player.Origin.Z;
-                    endx = vector19.X;
-                    endy = vector19.Y;
-                    endz = vector19.Z;
-                    File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "tire: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                }
-                else
-                {
-                    player.IPrintLnBold("You need login for mapedit");
-                }
-            }
-            if (array[0] == "!boatMog" && !creating) //littleBoatMog
-            {
-                if (mapAdi == "mp_mogadishu" || mapAdi == "mp_hardhat")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector19 = default(Vector3);
-                        vector19.X = 0f;
-                        vector19.Y = player.Angles.Y;
-                        vector19.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector19.X;
-                        endy = vector19.Y;
-                        endz = vector19.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "boatMog: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in DOWNTURN");
-                }
-            }
-            if (array[0] == "!BTR" && !creating) //littleBoatMog
-            {
-                if (mapAdi == "mp_interchange" || mapAdi == "mp_hardhat")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector19 = default(Vector3);
-                        vector19.X = 0f;
-                        vector19.Y = player.Angles.Y;
-                        vector19.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector19.X;
-                        endy = vector19.Y;
-                        endz = vector19.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "BTR: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in DOWNTURN");
-                }
-            }
-            if (array[0] == "!littleBoatMog" && !creating) //littleBoatMog
-            {
-                if (mapAdi == "mp_mogadishu" || mapAdi == "mp_hardhat")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector19 = default(Vector3);
-                        vector19.X = 0f;
-                        vector19.Y = player.Angles.Y;
-                        vector19.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector19.X;
-                        endy = vector19.Y;
-                        endz = vector19.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "littleBoatMog: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in DOWNTURN");
-                }
-            }
-            if (array[0] == "!balka" && !creating)
-            {
-                if (mapAdi == "mp_hardhat")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector19 = default(Vector3);
-                        vector19.X = 0f;
-                        vector19.Y = player.Angles.Y;
-                        vector19.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector19.X;
-                        endy = vector19.Y;
-                        endz = vector19.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "balka: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in DOWNTURN");
-                }
-            }
-            if (array[0] == "!roofVl" && !creating)
-            {
-                if (mapAdi == "mp_village")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector19 = default(Vector3);
-                        vector19.X = 0f;
-                        vector19.Y = player.Angles.Y;
-                        vector19.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector19.X;
-                        endy = vector19.Y;
-                        endz = vector19.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "roofVl: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in DOWNTURN");
-                }
-            }
-            if (array[0] == "!wallVl" && !creating)
-            {
-                if (mapAdi == "mp_village")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector19 = default(Vector3);
-                        vector19.X = 0f;
-                        vector19.Y = player.Angles.Y;
-                        vector19.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector19.X;
-                        endy = vector19.Y;
-                        endz = vector19.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "wallVl: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in DOWNTURN");
-                }
-            }
-            if (array[0] == "!barrierRest" && !creating)
-            {
-                if (mapAdi == "mp_restrepo_ss")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector19 = default(Vector3);
-                        vector19.X = 0f;
-                        vector19.Y = player.Angles.Y;
-                        vector19.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector19.X;
-                        endy = vector19.Y;
-                        endz = vector19.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "barrierRest: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in DOWNTURN");
-                }
-            }
-            if (array[0] == "!palmSea" && !creating)
-            {
-                if (mapAdi == "mp_seatown")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector19 = default(Vector3);
-                        vector19.X = 0f;
-                        vector19.Y = player.Angles.Y;
-                        vector19.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector19.X;
-                        endy = vector19.Y;
-                        endz = vector19.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "palmSea: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in DOWNTURN");
-                }
-            }
-            if (array[0] == "!bodies" && !creating)
-            {
-                if (mapAdi == "mp_alpha")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector19 = default(Vector3);
-                        vector19.X = 0f;
-                        vector19.Y = player.Angles.Y;
-                        vector19.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector19.X;
-                        endy = vector19.Y;
-                        endz = vector19.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "bodies: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in DOWNTURN");
-                }
-            }
-            if (array[0] == "!lampPost" && !creating)
-            {
-                if (mapAdi == "mp_alpha")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector19 = default(Vector3);
-                        vector19.X = 0f;
-                        vector19.Y = player.Angles.Y;
-                        vector19.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector19.X;
-                        endy = vector19.Y;
-                        endz = vector19.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "lampPost: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in DOWNTURN");
-                }
-            }
-            if (array[0] == "!katusha" && !creating)
-            {
-                if (mapAdi == "mp_park")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector19 = default(Vector3);
-                        vector19.X = 0f;
-                        vector19.Y = player.Angles.Y;
-                        vector19.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector19.X;
-                        endy = vector19.Y;
-                        endz = vector19.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "katusha: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in DOWNTURN");
-                }
-            }
-            if (array[0] == "!parash" && !creating)
-            {
-                if (mapAdi == "mp_overwatch" || mapAdi == "mp_hardhat")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector19 = default(Vector3);
-                        vector19.X = 0f;
-                        vector19.Y = player.Angles.Y;
-                        vector19.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector19.X;
-                        endy = vector19.Y;
-                        endz = vector19.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "parash: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in DOWNTURN");
-                }
-            }
-            if (array[0] == "!fenceHard" && !creating)
-            {
-                if (mapAdi == "mp_hardhat")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector19 = default(Vector3);
-                        vector19.X = 0f;
-                        vector19.Y = player.Angles.Y;
-                        vector19.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector19.X;
-                        endy = vector19.Y;
-                        endz = vector19.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "fenceHard: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in DOWNTURN");
-                }
-            }
-            if (array[0] == "!pipeDome" && !creating)
-            {
-                if (mapAdi == "mp_dome")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector19 = default(Vector3);
-                        vector19.X = 0f;
-                        vector19.Y = player.Angles.Y;
-                        vector19.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector19.X;
-                        endy = vector19.Y;
-                        endz = vector19.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "pipeDome: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in DOWNTURN");
-                }
-            }
-            if (array[0] == "!fitDome" && !creating)
-            {
-                if (mapAdi == "mp_dome")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector19 = default(Vector3);
-                        vector19.X = 0f;
-                        vector19.Y = player.Angles.Y;
-                        vector19.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector19.X;
-                        endy = vector19.Y;
-                        endz = vector19.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "fitDome: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in DOWNTURN");
-                }
-            }
-            if (array[0] == "!tarpDown" && !creating)
-            {
-                if (mapAdi == "mp_exchange")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector19 = default(Vector3);
-                        vector19.X = 0f;
-                        vector19.Y = player.Angles.Y;
-                        vector19.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector19.X;
-                        endy = vector19.Y;
-                        endz = vector19.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "tarpDown: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in DOWNTURN");
-                }
-            }
-            if (array[0] == "!truckInt" && !creating)
-            {
-                if (mapAdi == "mp_interchange")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector19 = default(Vector3);
-                        vector19.X = 0f;
-                        vector19.Y = player.Angles.Y;
-                        vector19.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector19.X;
-                        endy = vector19.Y;
-                        endz = vector19.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "truckInt: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in DOWNTURN");
-                }
-            }
-            if (array[0] == "!pipeInt" && !creating)
-            {
-                if (mapAdi == "mp_interchange")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector19 = default(Vector3);
-                        vector19.X = 0f;
-                        vector19.Y = player.Angles.Y;
-                        vector19.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector19.X;
-                        endy = vector19.Y;
-                        endz = vector19.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "pipeInt: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in DOWNTURN");
-                }
-            }
-            if (array[0] == "!pipeCar" && !creating)
-            {
-                if (mapAdi == "mp_carbon")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector19 = default(Vector3);
-                        vector19.X = 0f;
-                        vector19.Y = player.Angles.Y;
-                        vector19.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector19.X;
-                        endy = vector19.Y;
-                        endz = vector19.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "pipeCar: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in DOWNTURN");
-                }
-            }
-            if (array[0] == "!Container" && !creating)
-            {
-                if (player.GetFieldOr("samosifre", "0") == "1")
-                {
-                    Vector3 vector19 = default(Vector3);
-                    vector19.X = 0f;
-                    vector19.Y = player.Angles.Y;
-                    vector19.Z = 0f;
-                    player.IPrintLnBold("SET: " + player.Origin);
-                    startx = player.Origin.X;
-                    starty = player.Origin.Y;
-                    startz = player.Origin.Z;
-                    endx = vector19.X;
-                    endy = vector19.Y;
-                    endz = vector19.Z;
-                    File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "Container: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                }
-                else
-                {
-                    player.IPrintLnBold("You need login for mapedit");
-                }
-            }
-            if (array[0] == "!truckPl" && !creating)
-            {
-                if (mapAdi == "mp_plaza2")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector19 = default(Vector3);
-                        vector19.X = 0f;
-                        vector19.Y = player.Angles.Y;
-                        vector19.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector19.X;
-                        endy = vector19.Y;
-                        endz = vector19.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "truckPl: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in DOWNTURN");
-                }
-            }
-            if (array[0] == "!truckNo" && !creating)
-            {
-                if (mapAdi == "mp_nola")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector19 = default(Vector3);
-                        vector19.X = 0f;
-                        vector19.Y = player.Angles.Y;
-                        vector19.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector19.X;
-                        endy = vector19.Y;
-                        endz = vector19.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "truckNo: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in DOWNTURN");
-                }
-            }
-            if (array[0] == "!trailerNo" && !creating)
-            {
-                if (mapAdi == "mp_nola")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector19 = default(Vector3);
-                        vector19.X = 0f;
-                        vector19.Y = player.Angles.Y;
-                        vector19.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector19.X;
-                        endy = vector19.Y;
-                        endz = vector19.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "trailerNo: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in DOWNTURN");
-                }
-            }
-            if (array[0] == "!trailerNoMis" && !creating)
-            {
-                if (mapAdi == "mp_nola")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector19 = default(Vector3);
-                        vector19.X = 0f;
-                        vector19.Y = player.Angles.Y;
-                        vector19.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector19.X;
-                        endy = vector19.Y;
-                        endz = vector19.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "trailerNoMis: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in DOWNTURN");
-                }
-            }
-            if (array[0] == "!trailerPark" && !creating)
-            {
-                if (mapAdi == "mp_park")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector19 = default(Vector3);
-                        vector19.X = 0f;
-                        vector19.Y = player.Angles.Y;
-                        vector19.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector19.X;
-                        endy = vector19.Y;
-                        endz = vector19.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "trailerPark: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in DOWNTURN");
-                }
-            }
-            if (array[0] == "!trailerParkMis" && !creating)
-            {
-                if (mapAdi == "mp_park")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector19 = default(Vector3);
-                        vector19.X = 0f;
-                        vector19.Y = player.Angles.Y;
-                        vector19.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector19.X;
-                        endy = vector19.Y;
-                        endz = vector19.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "trailerParkMis: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in DOWNTURN");
-                }
-            }
-            if (array[0] == "!barrelWh" && !creating)
-            {
-                if (mapAdi == "mp_nola")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector19 = default(Vector3);
-                        vector19.X = 0f;
-                        vector19.Y = player.Angles.Y;
-                        vector19.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector19.X;
-                        endy = vector19.Y;
-                        endz = vector19.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "barrelWh: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in DOWNTURN");
-                }
-            }
-            if (array[0] == "!truckPl1" && !creating)
-            {
-                if (mapAdi == "mp_plaza2")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector19 = default(Vector3);
-                        vector19.X = 0f;
-                        vector19.Y = player.Angles.Y;
-                        vector19.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector19.X;
-                        endy = vector19.Y;
-                        endz = vector19.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "truckPl1: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in DOWNTURN");
-                }
-            }
-            if (array[0] == "!truckVl" && !creating)
-            {
-                if (mapAdi == "mp_village" || mapAdi == "mp_alpha")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector19 = default(Vector3);
-                        vector19.X = 0f;
-                        vector19.Y = player.Angles.Y;
-                        vector19.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector19.X;
-                        endy = vector19.Y;
-                        endz = vector19.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "truckVl: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in DOWNTURN");
-                }
-            }
-            if (array[0] == "!truckLam" && !creating)
-            {
-                if (mapAdi == "mp_lambeth")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector19 = default(Vector3);
-                        vector19.X = 0f;
-                        vector19.Y = player.Angles.Y;
-                        vector19.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector19.X;
-                        endy = vector19.Y;
-                        endz = vector19.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "truckLam: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in DOWNTURN");
-                }
-            }
-            if (array[0] == "!naves" && !creating)
-            {
-                if (mapAdi == "mp_lambeth")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector19 = default(Vector3);
-                        vector19.X = 0f;
-                        vector19.Y = player.Angles.Y;
-                        vector19.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector19.X;
-                        endy = vector19.Y;
-                        endz = vector19.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "naves: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in DOWNTURN");
-                }
-            }
-            if (array[0] == "!trap" && !creating)
-            {
-                if (mapAdi == "mp_terminal_cls")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector19 = default(Vector3);
-                        vector19.X = 0f;
-                        vector19.Y = player.Angles.Y;
-                        vector19.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector19.X;
-                        endy = vector19.Y;
-                        endz = vector19.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "trap: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in DOWNTURN");
-                }
-            }
-            if (array[0] == "!tarpAlgr" && !creating)
-            {
-                if (mapAdi == "mp_alpha")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector19 = default(Vector3);
-                        vector19.X = 0f;
-                        vector19.Y = player.Angles.Y;
-                        vector19.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector19.X;
-                        endy = vector19.Y;
-                        endz = vector19.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "tarpAlgr: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in DOWNTURN");
-                }
-            }
-            if (array[0] == "!tarpRes" && !creating)
-            {
-                if (mapAdi == "mp_paris")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector19 = default(Vector3);
-                        vector19.X = 0f;
-                        vector19.Y = player.Angles.Y;
-                        vector19.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector19.X;
-                        endy = vector19.Y;
-                        endz = vector19.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "tarpRes: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in DOWNTURN");
-                }
-            }
-            if (array[0] == "!Mattress" && !creating)
-            {
-                if (mapAdi == "mp_seatown")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector19 = default(Vector3);
-                        vector19.X = 0f;
-                        vector19.Y = player.Angles.Y;
-                        vector19.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector19.X;
-                        endy = vector19.Y;
-                        endz = vector19.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "Mattress: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in DOWNTURN");
-                }
-            }
-            if (array[0] == "!tarpAlred" && !creating)
-            {
-                if (mapAdi == "mp_alpha" || mapAdi == "mp_underground")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector19 = default(Vector3);
-                        vector19.X = 0f;
-                        vector19.Y = player.Angles.Y;
-                        vector19.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector19.X;
-                        endy = vector19.Y;
-                        endz = vector19.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "tarpAlred: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in DOWNTURN");
-                }
-            }
-            if (array[0] == "!boatAgr" && !creating)
-            {
-                if (mapAdi == "mp_aground_ss")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector20 = default(Vector3);
-                        vector20.X = 0f;
-                        vector20.Y = player.Angles.Y;
-                        vector20.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector20.X;
-                        endy = vector20.Y;
-                        endz = vector20.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "boatAgr: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in LOCKDOWN");
-                }
-            }
-            if (array[0] == "!YelbusBurn" && !creating)
-            {
-                if (mapAdi == "mp_burn_ss")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector21 = default(Vector3);
-                        vector21.X = 0f;
-                        vector21.Y = player.Angles.Y;
-                        vector21.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector21.X;
-                        endy = vector21.Y;
-                        endz = vector21.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "YelbusBurn: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in LOCKDOWN");
-                }
-            }
-            if (array[0] == "!lg3" && !creating)
-            {
-                if (mapAdi == "mp_alpha")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector22 = default(Vector3);
-                        vector22.X = 0f;
-                        vector22.Y = player.Angles.Y;
-                        vector22.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector22.X;
-                        endy = vector22.Y;
-                        endz = vector22.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "lg3: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in LOCKDOWN");
-                }
-            }
-            if (array[0] == "!wb0" && !creating)
-            {
-                if (mapAdi == "mp_underground")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector24 = default(Vector3);
-                        vector24.X = 0f;
-                        vector24.Y = player.Angles.Y;
-                        vector24.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector24.X;
-                        endy = vector24.Y;
-                        endz = vector24.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "wb0: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in UNDERGROUND");
-                }
-            }
-            if (array[0] == "!tow0" && !creating)
-            {
-                if (mapAdi == "mp_underground")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector25 = default(Vector3);
-                        vector25.X = 0f;
-                        vector25.Y = player.Angles.Y;
-                        vector25.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector25.X;
-                        endy = vector25.Y;
-                        endz = vector25.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "tow0: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in UNDERGROUND");
-                }
-            }
-            if (array[0] == "!fenceUnd" && !creating)
-            {
-                if (mapAdi == "mp_underground")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector26 = default(Vector3);
-                        vector26.X = 0f;
-                        vector26.Y = player.Angles.Y;
-                        vector26.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector26.X;
-                        endy = vector26.Y;
-                        endz = vector26.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "fenceUnd: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in UNDERGROUD");
-                }
-            }
-            if (array[0] == "!fenceUnd1" && !creating)
-            {
-                if (mapAdi == "mp_underground")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector26 = default(Vector3);
-                        vector26.X = 0f;
-                        vector26.Y = player.Angles.Y;
-                        vector26.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector26.X;
-                        endy = vector26.Y;
-                        endz = vector26.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "fenceUnd1: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in UNDERGROUD");
-                }
-            }
-            if (array[0] == "!fenceUnd2" && !creating)
-            {
-                if (mapAdi == "mp_underground")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector26 = default(Vector3);
-                        vector26.X = 0f;
-                        vector26.Y = player.Angles.Y;
-                        vector26.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector26.X;
-                        endy = vector26.Y;
-                        endz = vector26.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "fenceUnd2: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in UNDERGROUD");
-                }
-            }
-            if (array[0] == "!aw" && !creating)
-            {
-                if (mapAdi == "mp_bootleg")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector27 = default(Vector3);
-                        vector27.X = 0f;
-                        vector27.Y = player.Angles.Y;
-                        vector27.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector27.X;
-                        endy = vector27.Y;
-                        endz = vector27.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "aw: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in BOOTLEG");
-                }
-            }
-            if (array[0] == "!metal" && !creating)
-            {
-                if (mapAdi == "mp_bootleg")
-                {
-                    if (player.GetFieldOr("samosifre", "0") == "1")
-                    {
-                        Vector3 vector28 = default(Vector3);
-                        vector28.X = 0f;
-                        vector28.Y = player.Angles.Y;
-                        vector28.Z = 0f;
-                        player.IPrintLnBold("SET: " + player.Origin);
-                        startx = player.Origin.X;
-                        starty = player.Origin.Y;
-                        startz = player.Origin.Z;
-                        endx = vector28.X;
-                        endy = vector28.Y;
-                        endz = vector28.Z;
-                        File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "metal: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
-                    }
-                    else
-                    {
-                        player.IPrintLnBold("You need login for mapedit");
-                    }
-                }
-                else
-                {
-                    player.IPrintLnBold("This in only in BOOTLEG");
-                }
-            }
-            if (!(array[0] == "!crate") || creating)
-            {
+                player.IPrintLnBold("This is only in " + string.Join(", ", item.Maps));
                 return;
             }
-            if (mapAdi == "mp_bootleg")
+
+            if (!IsLoggedIn(player))
             {
-                if (player.GetFieldOr("samosifre", "0") == "1")
+                player.IPrintLnBold("You need login for mapedit");
+                return;
+            }
+
+            try
+            {
+                Vector3 origin = player.Origin;
+
+                if (item.Input == InputKind.Point)
                 {
-                    Vector3 vector29 = default(Vector3);
-                    vector29.X = 0f;
-                    vector29.Y = player.Angles.Y;
-                    vector29.Z = 0f;
-                    player.IPrintLnBold("SET: " + player.Origin);
-                    startx = player.Origin.X;
-                    starty = player.Origin.Y;
-                    startz = player.Origin.Z;
-                    endx = vector29.X;
-                    endy = vector29.Y;
-                    endz = vector29.Z;
-                    File.AppendAllText(klasörDizin + mapAdi + ".txt", Environment.NewLine + "crate: (" + startx + "," + starty + "," + startz + ") ; (" + endx + "," + endy + "," + endz + ")");
+                    player.IPrintLnBold("SET: " + origin);
+                    AppendToMapFile(item.Key, origin, new Vector3(0f, player.Angles.Y, 0f));
+                }
+                else if (!_creating)
+                {
+                    player.IPrintLnBold("START SET: " + origin);
+                    _start = origin;
+                    _creating = true;
                 }
                 else
                 {
-                    player.IPrintLnBold("You need login for mapedit");
+                    // Finishes whatever two-point object was started (as before).
+                    player.IPrintLnBold("END SET: " + origin);
+                    _creating = false;
+                    AppendToMapFile(item.Key, _start, origin);
                 }
             }
-            else
+            catch (Exception e)
             {
-                player.IPrintLnBold("This in only in BOOTLEG");
+                player.IPrintLnBold("^1MapEditor: can't write the map file");
+                Print("MapEditor: can't write " + MapsDir + MapName + ".txt: " + e.Message);
             }
+        }
+
+        private static void Print(string s)
+        {
+            InfinityScript.Log.Write(LogLevel.All, s);
         }
     }
 }

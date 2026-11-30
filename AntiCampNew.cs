@@ -9,26 +9,13 @@ namespace INF
 {
     public class AntiCampINF : BaseScript
     {
-        private Dictionary<string, int> KillClients = new Dictionary<string, int>();
-        private Dictionary<string, bool> ActiveForPlayer = new Dictionary<string, bool>();
+        private readonly HwidKillCounter Kills = new HwidKillCounter(() => InfectedConfig.AntiCampKills);
         private List<Entity> AnticamperList = new List<Entity>();
         private int AnticampExplosive = LoadFX("explosions/tanker_explosion");
 
         public AntiCampINF()
         {
-            ScriptEvents.On("anticamp_start", a => AfterDelay(250, () => StartAntiCamp((Entity)a[0])));
-            PlayerConnected += new Action<Entity>(player =>
-            {
-                ResetCounters(player);
-                player.OnNotify("spawned_player", p => ResetCounters(player));
-            });
-        }
-
-        private void ResetCounters(Entity player)
-        {
-            string hwid = player.HWID.ToLower();
-            KillClients[hwid] = 0;
-            ActiveForPlayer[hwid] = false;
+            PlayerConnected += new Action<Entity>(player => Kills.Track(player));
         }
 
         private void StartAntiCamp(Entity player)
@@ -109,29 +96,8 @@ namespace INF
 
                     PlaySoundAtPos(player.Origin, "exp_suitcase_bomb_main");
                 }
-                // HWID of a non-client (world/trigger) reads client memory at a foreign index.
-                if (!attacker.IsValidPlayer())
-                    return;
-
-                if (player != attacker && mod != "MOD_FALLING" && mod != "MOD_SUICIDE")
-                {
-                    string hwid = attacker.HWID.ToLower();
-                    if (KillClients.ContainsKey(hwid))
-                    {
-                        KillClients[hwid]++;
-
-                        if (KillClients[hwid] >= 27 && !ActiveForPlayer[hwid])
-                        {
-                            StartAntiCamp(attacker);
-                            ActiveForPlayer[hwid] = true;
-                        }
-                    }
-                    else
-                    {
-                        KillClients.Add(hwid, 0);
-                        ActiveForPlayer[hwid] = false;
-                    }
-                }
+                if (Kills.RegisterKill(player, attacker, mod))
+                    StartAntiCamp(attacker);
             }
             catch (Exception e)
             {

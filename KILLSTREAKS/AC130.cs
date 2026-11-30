@@ -9,12 +9,11 @@ namespace InfectedServer.KILLSTREAKS
 {
 	public class AC130 : BaseScript
 	{
-		private Dictionary<string, int> KillClients = new Dictionary<string, int>();
-		private Dictionary<string, bool> ActiveForPlayer = new Dictionary<string, bool>();
+		private readonly HwidKillCounter Kills = new HwidKillCounter(() => InfectedConfig.AC130Kills);
 
 		private static bool AC130_IS_USE = true;
 
-		private static int Duration = 50;
+		private static int Duration => InfectedConfig.AC130Duration;
 
 		public Dictionary<string, int> WeaponReloadTime = new Dictionary<string, int>()
 		{
@@ -27,18 +26,7 @@ namespace InfectedServer.KILLSTREAKS
 		public AC130()
 		{
 			ScriptEvents.On("ac130", a => StartAC130((Entity)a[0]));
-			PlayerConnected += new Action<Entity>(player =>
-			{
-				ResetCounters(player);
-				player.OnNotify("spawned_player", p => ResetCounters(player));
-			});
-		}
-
-		private void ResetCounters(Entity player)
-		{
-			string hwid = player.HWID.ToLower();
-			KillClients[hwid] = 0;
-			ActiveForPlayer[hwid] = false;
+			PlayerConnected += new Action<Entity>(player => Kills.Track(player));
 		}
 
 		/// <summary>One AC130 run: its notify subscriptions are dropped when it ends.</summary>
@@ -89,7 +77,7 @@ namespace InfectedServer.KILLSTREAKS
 			AC130UseWaiter(player, overlay, timer, session);
 
 			ThermalVision(player, overlay, session);
-			Say(player, "^8" + player.Name + "^7: I got AC130^7!", "^9" + player.Name + "^7: I got AC130^7!");
+			Common.SayToTeams(player, "^8" + player.Name + "^7: I got AC130^7!", "^9" + player.Name + "^7: I got AC130^7!");
 		}
 
 		public void ThermalVision(Entity player, Dictionary<string, HudElem> overlay, Session session)
@@ -310,36 +298,8 @@ namespace InfectedServer.KILLSTREAKS
 
 		public override void OnPlayerKilled(Entity player, Entity inflictor, Entity attacker, int damage, string mod, string weapon, Vector3 dir, string hitLoc)
 		{
-			try
-			{
-				// HWID of a non-client (world/trigger) reads client memory at a foreign index.
-				if (!attacker.IsValidPlayer())
-					return;
-
-				if (player != attacker && mod != "MOD_FALLING" && mod != "MOD_SUICIDE")
-				{
-					string hwid = attacker.HWID.ToLower();
-					if (KillClients.ContainsKey(hwid))
-					{
-						KillClients[hwid]++;
-
-						if (KillClients[hwid] >= 45 && !ActiveForPlayer[hwid])
-						{
-							ScriptEvents.Raise("Incoming_ac130", attacker);
-							ActiveForPlayer[hwid] = true;
-						}
-					}
-					else
-					{
-						KillClients.Add(hwid, 0);
-						ActiveForPlayer[hwid] = false;
-					}
-				}
-			}
-			catch (Exception e)
-			{
-				InfinityScript.Log.Error("[INFECTED] AC130.OnPlayerKilled: " + e);
-			}
+			if (Kills.RegisterKill(player, attacker, mod))
+				ScriptEvents.Raise("Incoming_ac130", attacker);
 		}
 
 		public Dictionary<string, HudElem> Overlay(Entity player)
@@ -388,20 +348,6 @@ namespace InfectedServer.KILLSTREAKS
 			timer.SetTimer(duration);
 			timer.Alpha = 1;
 			return timer;
-		}
-
-		public void Say(Entity self, string messageFriendly, string messageEnemy)
-		{
-			foreach (Entity player in Players)
-			{
-				if (!player.IsPlayer)
-					continue;
-
-				if (player.SessionTeam == self.SessionTeam)
-					Utilities.RawSayTo(player, messageFriendly);
-				else
-					Utilities.RawSayTo(player, messageEnemy);
-			}
 		}
 	}
 }
