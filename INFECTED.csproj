@@ -1,0 +1,76 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="4.0" DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <Configuration Condition=" '$(Configuration)' == '' ">Debug</Configuration>
+    <Platform Condition=" '$(Platform)' == '' ">AnyCPU</Platform>
+    <ProductVersion>8.0.30703</ProductVersion>
+    <SchemaVersion>2.0</SchemaVersion>
+    <ProjectGuid>{C69BC382-4D01-4697-88DD-1C9D068A7932}</ProjectGuid>
+    <OutputType>Library</OutputType>
+    <AppDesignerFolder>Properties</AppDesignerFolder>
+    <RootNamespace>INFECTED</RootNamespace>
+    <AssemblyName>INFECTED.auto</AssemblyName>
+    <TargetFrameworkVersion>v4.0</TargetFrameworkVersion>
+    <FileAlignment>512</FileAlignment>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Debug|AnyCPU' ">
+    <DebugSymbols>true</DebugSymbols>
+    <DebugType>full</DebugType>
+    <Optimize>false</Optimize>
+    <OutputPath>..\..\..\TeknoServer\scripts\</OutputPath>
+    <DefineConstants>DEBUG;TRACE</DefineConstants>
+    <ErrorReport>prompt</ErrorReport>
+    <WarningLevel>4</WarningLevel>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Release|AnyCPU' ">
+    <DebugType>pdbonly</DebugType>
+    <Optimize>true</Optimize>
+    <OutputPath>bin\Release\</OutputPath>
+    <DefineConstants>TRACE</DefineConstants>
+    <ErrorReport>prompt</ErrorReport>
+    <WarningLevel>4</WarningLevel>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="InfinityScript.old">
+      <HintPath>..\..\..\TeknoServer\InfinityScript.old.dll</HintPath>
+    </Reference>
+    <Reference Include="System" />
+    <Reference Include="System.Core" />
+    <Reference Include="System.Xml.Linq" />
+    <Reference Include="System.Data.DataSetExtensions" />
+    <Reference Include="Microsoft.CSharp" />
+    <Reference Include="System.Data" />
+    <Reference Include="System.Xml" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="3rd.cs" />
+    <Compile Include="AntiCampINF.cs" />
+    <Compile Include="AntiFallINF.cs" />
+    <Compile Include="AntiRQ.cs" />
+    <Compile Include="AntiCampNew.cs" />
+    <Compile Include="AntiCampAxis.cs" />
+    <Compile Include="Axis.cs" />
+    <Compile Include="DeathStreak.cs" />
+    <Compile Include="Guards.cs" />
+    <Compile Include="KILLSTREAKS\Static.cs" />
+    <Compile Include="KILLSTREAKS\RemoteMissile.cs" />
+    <Compile Include="KILLSTREAKS\GamePlay.cs" />
+    <Compile Include="KILLSTREAKS\HUDClass.cs" />
+    <Compile Include="KILLSTREAKS\AC130.cs" />
+    <Compile Include="KILLSTREAKS\LevelClass.cs" />
+    <Compile Include="MapEditor.cs" />
+    <Compile Include="NoReconnect.cs" />
+    <Compile Include="Properties\AssemblyInfo.cs" />
+    <Compile Include="KILLSTREAKS\SoundClass.cs" />
+    <Compile Include="UAV.cs" />
+  </ItemGroup>
+  <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+  <!-- To modify your build process, add your task inside one of the targets below and uncomment it. 
+       Other similar extension points exist, see Microsoft.Common.targets.
+  <Target Name="BeforeBuild">
+  </Target>
+  <Target Name="AfterBuild">
+  </Target>
+  -->
+</Project>
