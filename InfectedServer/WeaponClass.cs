@@ -102,15 +102,15 @@ namespace InfectedServer
             switch (itemType)
             {
                 case Type.AssaultRifle:
-                    return AssaultRifles[Function.Call<int>("RandomInt", AssaultRifles.Count)] + BuildCamo(camo);
+                    return AssaultRifles[GSCFunctions.RandomInt(AssaultRifles.Count)] + BuildCamo(camo);
                 case Type.LMG:
-                    return LMG[Function.Call<int>("RandomInt", LMG.Count)] + BuildCamo(camo);
+                    return LMG[GSCFunctions.RandomInt(LMG.Count)] + BuildCamo(camo);
                 case Type.SMG:
-                    return SMG[Function.Call<int>("RandomInt", SMG.Count)] + BuildCamo(camo);
+                    return SMG[GSCFunctions.RandomInt(SMG.Count)] + BuildCamo(camo);
                 case Type.ShotGuns:
-                    return ShotGuns[Function.Call<int>("RandomInt", ShotGuns.Count)] + BuildCamo(camo);
+                    return ShotGuns[GSCFunctions.RandomInt(ShotGuns.Count)] + BuildCamo(camo);
                 case Type.SniperRifle:
-                    return SniperRifles[Function.Call<int>("RandomInt", SniperRifles.Count)] + BuildCamo(camo);
+                    return SniperRifles[GSCFunctions.RandomInt(SniperRifles.Count)] + BuildCamo(camo);
             }
             return null;
         }

@@ -30,17 +30,17 @@ namespace InfectedServer.KILLSTREAKS
                 self.SetPerk(UpgradePerk(perk), true, true);
             }
 
-            self.Call("SetPlayerData", "killstreaksState", "hasStreak", 1, true);
-            self.Call("SetPlayerData", "killstreaksState", "icons", 1, GetKillstreakIndex("specialty_autospot_ks_pro"));
+            self.SetPlayerData("killstreaksState", "hasStreak", 1, true);
+            self.SetPlayerData("killstreaksState", "icons", 1, GetKillstreakIndex("specialty_autospot_ks_pro"));
 
-            self.Call("SetPlayerData", "killstreaksState", "hasStreak", 2, true);
-            self.Call("SetPlayerData", "killstreaksState", "icons", 2, GetKillstreakIndex("_specialty_blastshield_ks_pro"));
+            self.SetPlayerData("killstreaksState", "hasStreak", 2, true);
+            self.SetPlayerData("killstreaksState", "icons", 2, GetKillstreakIndex("_specialty_blastshield_ks_pro"));
 
-            self.Call("SetPlayerData", "killstreaksState", "hasStreak", 3, true);
-            self.Call("SetPlayerData", "killstreaksState", "icons", 3, GetKillstreakIndex("specialty_scavenger_ks_pro"));
+            self.SetPlayerData("killstreaksState", "hasStreak", 3, true);
+            self.SetPlayerData("killstreaksState", "icons", 3, GetKillstreakIndex("specialty_scavenger_ks_pro"));
 
-            self.Call("SetPlayerData", "killstreaksState", "hasStreak", 4, true);
-            self.Call("SetPlayerData", "killstreaksState", "isSpecialist", true);
+            self.SetPlayerData("killstreaksState", "hasStreak", 4, true);
+            self.SetPlayerData("killstreaksState", "isSpecialist", true);
 
             self.Notify("changed_kit"); // It is not working, detecExplosive =(
         }
@@ -53,11 +53,11 @@ namespace InfectedServer.KILLSTREAKS
 
             self.TakeWeapon(GetKillstreakWeapon("airdrop_juggernaut"));
 
-            self.Call("SetPlayerData", "killstreaksState", "hasStreak", 4, false);
-            self.Call("SetPlayerData", "killstreaksState", "isSpecialist", false);
+            self.SetPlayerData("killstreaksState", "hasStreak", 4, false);
+            self.SetPlayerData("killstreaksState", "isSpecialist", false);
         }
 
         public static string UpgradePerk(this String perk)
-        { return Function.Call<string>("TableLookup", "mp/perktable.csv", 1, perk, 8); }
+        { return GSCFunctions.TableLookup("mp/perktable.csv", 1, perk, 8); }
     }
 }

@@ -4,59 +4,43 @@ using System.Linq;
 using System.Text;
 using InfinityScript;
 
+using static InfinityScript.GSCFunctions;
 using static InfectedServer.LevelClass.INFO;
 
 namespace InfectedServer
 {
     public static class LevelClass
     {
-        /// <summary>
-        /// Initializate main mapping for Function.Call thx Slvr99 for IS 1.5
-        /// </summary>
-        public static void InitializateMapping()
-        {
-            Function.AddMapping("SetHoverParams", 33317);
-            Function.AddMapping("SetTurningAbility", 33377);
-            Function.AddMapping("SetYawSpeed", 33377);
-            Function.AddMapping("SetSpeed", 33363);
-            Function.AddMapping("SetMaxPitchRoll", 33379);
-            Function.AddMapping("SetVehGoalPos", 33325);
-            Function.AddMapping("SetSpeedImmediate", 33364);
-            Function.AddMapping("SetGoalYaw", 33326);
-            Function.AddMapping("SetTurretTargetEnt", 33332);
-            Function.AddMapping("FireWeapon", 33338);
-
-            Function.AddMapping("WorldPointInReticle_Circle", 33270);
-
-            Function.AddGlobalMapping("IsDefined", 33270);
-        }
-
         public static void InitializateLevel()
         {
-            InitializateMapping();
+            // Don't carry vehicles counted on a previous map over to this one.
+            VEHICLES.Clear();
+
             for (int id = 0; id < 2048; id++)
             {
-                if (Entity.GetEntity(id).GetField<string>("targetname") == "heli_start")
-                    HELI_START_NODES.Add(Entity.GetEntity(id));
+                Entity ent = Entity.GetEntity(id);
+                string targetName = ent.TargetName;
 
-                if (Entity.GetEntity(id).GetField<string>("targetname") == "heli_loop_start")
-                    HELI_LOOP_NODES.Add(Entity.GetEntity(id));
+                if (targetName == "heli_start")
+                    HELI_START_NODES.Add(ent);
 
-                if (Entity.GetEntity(id).GetField<string>("targetname") == "minimap_corner")
-                    MinimapOrigins.Add(Entity.GetEntity(id));
+                if (targetName == "heli_loop_start")
+                    HELI_LOOP_NODES.Add(ent);
 
-                if (Entity.GetEntity(id).GetField<string>("targetname") == "ac130rig_script_model")
-                    AC130_LEVEL = Entity.GetEntity(id);
+                if (targetName == "minimap_corner")
+                    MinimapOrigins.Add(ent);
 
-                if (Entity.GetEntity(id).GetField<string>("targetname") == "vehicle_ac130_coop")
-                    AC130_MODEL_LEVEL = Entity.GetEntity(id);
+                if (targetName == "ac130rig_script_model")
+                    AC130_LEVEL = ent;
 
-                if (Entity.GetEntity(id).GetField<string>("targetname") == "uavrig_script_model")
-                    UAV = Entity.GetEntity(id);
+                if (targetName == "vehicle_ac130_coop")
+                    AC130_MODEL_LEVEL = ent;
+
+                if (targetName == "uavrig_script_model")
+                    UAV = ent;
             }
 
-            AC130_MODEL_LEVEL.Call("SHOW");
-            
+            AC130_MODEL_LEVEL.Show();
         }
 
 
@@ -81,10 +65,23 @@ namespace InfectedServer
 
             public static int MAX_CRATE_COUNT_ON_LEVEL = 8;
 
+            // The engine shuts the server down when more than 8 helicopters (SpawnHelicopter) exist.
             public static int MAX_VEHICLE_COUNT_ON_LEVEL = 8;
+
+            public static bool CanSpawnAirVehicle()
+            {
+                return VEHICLES.Count < MAX_VEHICLE_COUNT_ON_LEVEL;
+            }
+
+            public static void AirSpaceTooCrowded(Entity player)
+            {
+                if (player != null && player.IsPlayer)
+                    player.IPrintLnBold("^1Air space too crowded!");
+            }
+
             public static int MAX_TURRET_COUNT_ON_LEVEL = 32;
 
-            public static float AIR_HEIGHT = Function.Call<Entity>("GetEnt", "airstrikeheight", "targetname").Origin.Z;
+            public static float AIR_HEIGHT = GetEnt("airstrikeheight", "targetname").Origin.Z;
 
             public static float GET_Z_ORIGIN()
             {
@@ -135,43 +132,43 @@ namespace InfectedServer
                 }
             }
             public static string GetKillstreakWeapon(string streakName)
-            { return Function.Call<string>("TableLookup", "mp/killstreakTable.csv", 1, streakName, 12); }
+            { return TableLookup("mp/killstreakTable.csv", 1, streakName, 12); }
 
             public static string GetKillstreakCrateIcon(string streakName)
-            { return Function.Call<string>("TableLookup", "mp/killstreakTable.csv", 1, streakName, 15); }
+            { return TableLookup("mp/killstreakTable.csv", 1, streakName, 15); }
 
             public static string GetKillstreakEarnSound(string streakName)
-            { return Function.Call<string>("TableLookup", "mp/killstreakTable.csv", 1, streakName, 8); }
+            { return TableLookup("mp/killstreakTable.csv", 1, streakName, 8); }
 
 
             public static string GetKillstreakFriendlySound(string streakName)
             { return System.Text.RegularExpressions.Regex.Replace(GetKillstreakEarnSound(streakName), "achieve", "use"); }
 
             public static string GetKillstreakSound(string streakName)
-            { return Function.Call<string>("TableLookup", "mp/killstreakTable.csv", 1, streakName, 7); }
+            { return TableLookup("mp/killstreakTable.csv", 1, streakName, 7); }
 
             public static int GetKillstreakIndex(String streakName)
-            { return Function.Call<int>("TableLookupRowNum", "mp/killstreakTable.csv", 1, streakName) - 1; }
+            { return TableLookupRowNum("mp/killstreakTable.csv", 1, streakName) - 1; }
 
             public static string GetKillstreakEnemySound(String streakName)
             { return System.Text.RegularExpressions.Regex.Replace(GetKillstreakEarnSound(streakName), "achieve", "enemy"); }
 
             public static string GetKillstreakDpadIcon(String streakName)
-            { return Function.Call<string>("TableLookup", "mp/killstreakTable.csv", 1, streakName, 16); }
+            { return TableLookup("mp/killstreakTable.csv", 1, streakName, 16); }
 
             public static string GetTeamVoicePrefix(String teamRef)
-            { return Function.Call<string>("TableLookup", "mp/factionTable.csv", 0, teamRef, 7); }
+            { return TableLookup("mp/factionTable.csv", 0, teamRef, 7); }
 
             public static void SetUsingRemote(Entity self)
             {
-                self.Call("DisableOffhandWeapons");
-                self.Notify("using_remote"); 
+                self.DisableOffhandWeapons();
+                self.Notify("using_remote");
             }
 
             public static void StopUsingRemote(Entity self)
             {
-                self.Call("FreezeControls", false);
-                self.Call("EnableOffhandWeapons");
+                self.FreezeControls(false);
+                self.EnableOffhandWeapons();
                 self.Notify("stopped_using_remote");
             }
         }

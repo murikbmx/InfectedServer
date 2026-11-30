@@ -4,6 +4,7 @@ using System.Linq;
 using System.Text;
 using InfinityScript;
 
+using static InfinityScript.GSCFunctions;
 using static InfectedServer.LevelClass.INFO;
 using static InfectedServer.WeaponClass;
 
@@ -16,30 +17,32 @@ namespace InfectedServer.KILLSTREAKS
 
         public CarePackage()
         {
-            Entity ent = Function.Call<Entity>("GetEnt", "care_package", "targetname");
-            _airdropCollision = Function.Call<Entity>("GetEnt", ent.GetField<string>("target"), "targetname");
+            Entity ent = GetEnt("care_package", "targetname");
+            _airdropCollision = GetEnt(ent.Target, "targetname");
 
-            OnNotify("run_crate", (owner, sourcePos, force, model, streakName, solid) =>
-                PhysCP(owner.As<Entity>(),
-                    sourcePos.As<Vector3>(),
-                    force.As<Vector3>(),
-                    model.As<string>(),
-                    streakName.As<string>(),
-                    solid.As<bool>()));
+            ScriptEvents.On("run_crate", a =>
+                PhysCP((Entity)a[0],
+                    (Vector3)a[1],
+                    (Vector3)a[2],
+                    (string)a[3],
+                    (string)a[4],
+                    (bool)a[5]));
 
-            OnNotify("run_init_crate", (crate) => 
+            ScriptEvents.On("run_init_crate", a =>
             {
-                if (!Crates.ContainsKey(crate.As<Entity>()))
-                    Crates.Add(crate.As<Entity>(), new Dictionary<string, object>()
+                Entity crate = (Entity)a[0];
+
+                if (!Crates.ContainsKey(crate))
+                    Crates.Add(crate, new Dictionary<string, object>()
                     {
-                        ["streakName"] = crate.As<Entity>().GetField<string>("streakName"),
-                        ["owner"] = crate.As<Entity>().GetField<Entity>("owner"),
-                        ["team"] = crate.As<Entity>().GetField<Entity>("owner").GetField<string>("SessionTeam"),
+                        ["streakName"] = crate.GetField<string>("streakName"),
+                        ["owner"] = crate.GetField<Entity>("owner"),
+                        ["team"] = crate.GetField<Entity>("owner").SessionTeam,
                         ["isUse"] = 0,
                         ["useRate"] = 0
                     });
 
-                InitCrate(crate.As<Entity>()); 
+                InitCrate(crate);
             });
 
             UsableLogic();
@@ -50,22 +53,22 @@ namespace InfectedServer.KILLSTREAKS
 
         public Entity SpawnCarePackege(Entity owner, Vector3 sourcePos, string streakName, string model, bool solid = true)
         {
-            Entity dropCrate = Function.Call<Entity>("Spawn", "script_model", sourcePos);
-            dropCrate.SetField("TargetName", "care_package");
-            dropCrate.Call("SetModel", model);
+            Entity dropCrate = Spawn("script_model", sourcePos);
+            dropCrate.TargetName = "care_package";
+            dropCrate.SetModel(model);
 
             if(!Crates.ContainsKey(dropCrate))
-                Crates.Add(dropCrate, new Dictionary<string, object>() 
+                Crates.Add(dropCrate, new Dictionary<string, object>()
                 {
                     ["streakName"] = streakName,
                     ["owner"] = owner,
-                    ["team"] = owner.GetField<string>("SessionTeam"),
+                    ["team"] = owner.SessionTeam,
                     ["isUse"] = 0,
                     ["useRate"] = 0
                 });
 
             if (solid)
-                dropCrate.Call("CloneBrushModelToScriptModel", _airdropCollision);
+                dropCrate.CloneBrushModelToScriptModel(_airdropCollision);
 
             return dropCrate;
         }
@@ -98,10 +101,10 @@ namespace InfectedServer.KILLSTREAKS
                         {
                             if (((Entity)Crates[player.GetField<Entity>("best_dist_package")]["owner"]) == player)
                             {
-                                if (player.GetField<string>("SessionTeam") == "axis")
+                                if (player.SessionTeam == "axis")
                                     return true;
 
-                                if (player.Call<int>("UseButtonPressed") == 1)
+                                if (player.UseButtonPressed())
                                 {
                                     Crates[player.GetField<Entity>("best_dist_package")]["isUse"] = 1;
 
@@ -114,9 +117,9 @@ namespace InfectedServer.KILLSTREAKS
 
                                         player.UpdateBarScale(ProgressBarForPlayer[player]["Progress"], 0.8f);
 
-                                        player.Call("PlayerLinkTo", player.GetField<Entity>("best_dist_package"));
-                                        player.Call("PlayerLinkedOffsetEnable");
-                                        player.Call("DisableWeapons");
+                                        player.PlayerLinkTo(player.GetField<Entity>("best_dist_package"));
+                                        player.PlayerLinkedOffsetEnable();
+                                        player.DisableWeapons();
 
                                         return true;
                                     }
@@ -125,10 +128,10 @@ namespace InfectedServer.KILLSTREAKS
                                         foreach (HudElem bars in ProgressBarForPlayer[player].Values)
                                             bars.Alpha = 0;
 
-                                        player.Call("Unlink");
-                                        player.Call("EnableWeapons");
+                                        player.Unlink();
+                                        player.EnableWeapons();
 
-                                        player.Call("PlayLocalSound", "ammo_crate_use");
+                                        player.PlayLocalSound("ammo_crate_use");
 
                                         switch (Crates[player.GetField<Entity>("best_dist_package")]["streakName"])
                                         {
@@ -160,8 +163,8 @@ namespace InfectedServer.KILLSTREAKS
                                     foreach (HudElem bars in ProgressBarForPlayer[player].Values)
                                         bars.Alpha = 0;
 
-                                    player.Call("Unlink");
-                                    player.Call("EnableWeapons");
+                                    player.Unlink();
+                                    player.EnableWeapons();
                                 }
                             }
                         }
@@ -172,7 +175,7 @@ namespace InfectedServer.KILLSTREAKS
                     }
                 }
                 catch
-                { 
+                {
 
                 }
                 return true;
@@ -192,7 +195,7 @@ namespace InfectedServer.KILLSTREAKS
         public void PhysCP(Entity owner, Vector3 sourcePos, Vector3 force, string model = "com_plasticcase_friendly", string streakName = "", bool solid = true)
         {
             Entity drop_crate = SpawnCarePackege(owner, sourcePos, streakName, model, solid);
-            drop_crate.Call("PhysicsLaunchServer", new Vector3(), force);
+            drop_crate.PhysicsLaunchServer(new Vector3(), force);
             WaitForDropCrateMsg(drop_crate);
         }
 
@@ -222,17 +225,17 @@ namespace InfectedServer.KILLSTREAKS
 
         public void InitCrate(Entity crate)
         {
-            crate.Call("setCursorHint", "HINT_NOICON");
-            crate.Call("setHintString", GetHintText(((string)Crates[crate]["streakName"])));
-            crate.Call("makeUsable");
+            crate.SetCursorHint("HINT_NOICON");
+            crate.SetHintString(GetHintText(((string)Crates[crate]["streakName"])));
+            crate.MakeUsable();
             Crates[crate].Add("wayPoint", HUDClass.HeadIcon(crate.Origin, ((Entity)Crates[crate]["owner"]), GetCrateIcon(((string)Crates[crate]["streakName"]))));
         }
 
         public void DeleteCrate(Entity crate)
         {
-            crate.Call("Delete");
+            crate.Delete();
 
-            ((HudElem)Crates[crate]["wayPoint"]).Call("Destroy");
+            ((HudElem)Crates[crate]["wayPoint"]).Destroy();
 
             foreach (HudElem bars in ProgressBarForPlayer[((Entity)Crates[crate]["owner"])].Values)
                 bars.Alpha = 0;
@@ -241,14 +244,14 @@ namespace InfectedServer.KILLSTREAKS
         }
         public void BallisticVest(Entity self)
         {
-            Notify("set_vest_armor", self);
+            ScriptEvents.Raise("set_vest_armor", self);
 
             AfterDelay(750, () =>
-            { 
+            {
 
-                self.Call("SetViewModel", "viewhands_juggernaut_ally");
+                self.SetViewModel("viewhands_juggernaut_ally");
 
-                Notify("ShowStreakHUD", self, "Blast Shield Pro", GetKillstreakDpadIcon("_specialty_blastshield_ks_pro"), "Proficiency: Kick", "achieve_blastshield", "earn_perk");
+                ScriptEvents.Raise("ShowStreakHUD", self, "Blast Shield Pro", GetKillstreakDpadIcon("_specialty_blastshield_ks_pro"), "Proficiency: Kick", "achieve_blastshield", "earn_perk");
 
                 self.SetPerk("_specialty_blastshield", true, true);
                 self.SetPerk("specialty_stun_resistance", true, true);
@@ -260,25 +263,25 @@ namespace InfectedServer.KILLSTREAKS
 
                 AfterDelay(450, () =>
                 {
-                    self.Call("OpenMenu", "perk_display");
+                    self.OpenMenu("perk_display");
 
                     self.TakeWeapon("flash_grenade_mp");
                     self.TakeWeapon("concussion_grenade_mp");
                     self.TakeWeapon("claymore_mp");
                     self.TakeWeapon("bouncingbetty_mp");
 
-                    self.Call("SetOffhandPrimaryClass", "other");
+                    self.SetOffhandPrimaryClass("other");
                     self.GiveWeapon("semtex_mp");
 
-                    self.Call("SetOffhandSecondaryClass", "flash");
+                    self.SetOffhandSecondaryClass("flash");
                     self.GiveWeapon("trophy_mp");
 
                 });
 
                 AfterDelay(2750, () =>
                 {
-                    self.Call("PlayLocalSound", "new_weapon_unlocks");
-                    Notify("XpEventPopup", self, "New Equipment unlock", new Vector3(1.0f, 1.0f, 0.5f), 0);
+                    self.PlayLocalSound("new_weapon_unlocks");
+                    ScriptEvents.Raise("XpEventPopup", self, "New Equipment unlock", new Vector3(1.0f, 1.0f, 0.5f), 0);
                 });
             });
         }
@@ -288,12 +291,12 @@ namespace InfectedServer.KILLSTREAKS
 
             AfterDelay(500, () =>
             {
-                self.Call("SetWeaponAmmoClip", self.CurrentWeapon, 0);
+                self.SetWeaponAmmoClip(self.CurrentWeapon, 0);
 
 
                 AfterDelay(250, () =>
                 {
-                    Notify("ShowStreakHUD", self, "Scavenger Pro", GetKillstreakDpadIcon("specialty_scavenger_ks_pro"), "Proficiency: Damage", "achieve_scavenger", "earn_perk");
+                    ScriptEvents.Raise("ShowStreakHUD", self, "Scavenger Pro", GetKillstreakDpadIcon("specialty_scavenger_ks_pro"), "Proficiency: Damage", "achieve_scavenger", "earn_perk");
 
                     self.SetPerk("specialty_scavenger", true, true);
                     self.SetPerk("specialty_extraammo", true, true);
@@ -304,28 +307,28 @@ namespace InfectedServer.KILLSTREAKS
 
                 AfterDelay(700, () =>
                 {
-                    self.Call("OpenMenu", "perk_display");
+                    self.OpenMenu("perk_display");
 
-                    self.Call("SetWeaponAmmoStock", self.CurrentWeapon, 300);
-                    self.Call("GiveMaxAmmo", self.CurrentWeapon);
+                    self.SetWeaponAmmoStock(self.CurrentWeapon, 300);
+                    self.GiveMaxAmmo(self.CurrentWeapon);
 
                     self.TakeWeapon("claymore_mp");
                     self.TakeWeapon("semtex_mp");
                     self.TakeWeapon("concussion_grenade_mp");
                     self.TakeWeapon("trophy_mp");
 
-                    self.Call("SetOffhandPrimaryClass", "other");
+                    self.SetOffhandPrimaryClass("other");
                     self.GiveWeapon("bouncingbetty_mp");
-                    self.Call("GiveMaxAmmo", "bouncingbetty_mp");
+                    self.GiveMaxAmmo("bouncingbetty_mp");
 
-                    self.Call("SetOffhandSecondaryClass", "flash");
+                    self.SetOffhandSecondaryClass("flash");
                     self.GiveWeapon("flash_grenade_mp");
                 });
 
                 AfterDelay(3000, () =>
                 {
-                    self.Call("PlayLocalSound", "new_weapon_unlocks");
-                    Notify("XpEventPopup", self, "New Equipment unlock", new Vector3(1.0f, 1.0f, 0.5f), 0);
+                    self.PlayLocalSound("new_weapon_unlocks");
+                    ScriptEvents.Raise("XpEventPopup", self, "New Equipment unlock", new Vector3(1.0f, 1.0f, 0.5f), 0);
                 });
             });
         }
@@ -338,7 +341,7 @@ namespace InfectedServer.KILLSTREAKS
             self.Health = 100;
 
             self.GiveWeapon(Rifle);
-            self.Call("GiveMaxAmmo", Rifle);
+            self.GiveMaxAmmo(Rifle);
             self.SwitchToWeapon(Rifle);
 
             self.GiveWeapon(AssaultWeapon);
@@ -351,40 +354,40 @@ namespace InfectedServer.KILLSTREAKS
 
                 AfterDelay(750, () =>
                 {
-                    Notify("ShowStreakHUD", self, "Marksman Pro", GetKillstreakDpadIcon("specialty_autospot_ks_pro"), "Proficiency: Range", "achieve_marksman", "earn_perk");
+                    ScriptEvents.Raise("ShowStreakHUD", self, "Marksman Pro", GetKillstreakDpadIcon("specialty_autospot_ks_pro"), "Proficiency: Range", "achieve_marksman", "earn_perk");
 
                     self.SetPerk("specialty_autospot", true, true);
                     self.SetPerk("specialty_holdbreath", true, true);
                     self.SetPerk("specialty_longerrange", true, true);
                     self.SetPerk("specialty_overkillpro", false, true);
 
-                    self.Call("SetOffhandPrimaryClass", "other");
+                    self.SetOffhandPrimaryClass("other");
                     self.GiveWeapon("claymore_mp");
 
-                    self.Call("SetOffhandSecondaryClass", "smoke");
+                    self.SetOffhandSecondaryClass("smoke");
                     self.GiveWeapon("concussion_grenade_mp");
                 });
 
-                AfterDelay(1200, () => self.Call("OpenMenu", "perk_display"));
+                AfterDelay(1200, () => self.OpenMenu("perk_display"));
 
                 AfterDelay(3350, () =>
                 {
-                    self.Call("PlayLocalSound", "new_weapon_unlocks");
-                    Notify("XpEventPopup", self, "New Equipment unlock", new Vector3(1.0f, 1.0f, 0.5f), 0);
+                    self.PlayLocalSound("new_weapon_unlocks");
+                    ScriptEvents.Raise("XpEventPopup", self, "New Equipment unlock", new Vector3(1.0f, 1.0f, 0.5f), 0);
                 });
             });
         }
         public void Juggernaut(Entity self)
         {
-            Notify("set_juggernaut_armor", self);
+            ScriptEvents.Raise("set_juggernaut_armor", self);
 
             AfterDelay(150, () =>
             {
-                self.Call("DetachAll");
-                self.Call("ShowAllParts");
+                self.DetachAll();
+                self.ShowAllParts();
 
-                self.Call("SetViewModel", "viewhands_juggernaut_opforce");
-                self.Call("SetModel", "mp_fullbody_opforce_juggernaut");
+                self.SetViewModel("viewhands_juggernaut_opforce");
+                self.SetModel("mp_fullbody_opforce_juggernaut");
 
                 self.TakeAllWeapons();
 
@@ -395,17 +398,17 @@ namespace InfectedServer.KILLSTREAKS
                 string SecondaryOffhand = "smoke_grenade_mp";
 
                 self.GiveWeapon(PrimaryWeapon);
-                self.Call("GiveMaxAmmo", PrimaryWeapon);
+                self.GiveMaxAmmo(PrimaryWeapon);
                 self.SwitchToWeapon(PrimaryWeapon);
 
                 self.GiveWeapon(SecondaryWeapon);
-                self.Call("GiveMaxAmmo", SecondaryWeapon);
+                self.GiveMaxAmmo(SecondaryWeapon);
 
-                self.Call("VisionSetNakedForPlayer", "default");
+                self.VisionSetNakedForPlayer("default");
 
-                self.Call("SetOffhandSecondaryClass", "smoke");
+                self.SetOffhandSecondaryClass("smoke");
                 self.GiveWeapon(SecondaryOffhand);
-                self.Call("SetWeaponAmmoClip", SecondaryOffhand, 1);
+                self.SetWeaponAmmoClip(SecondaryOffhand, 1);
 
                 self.RemoveKillstreak();
                 self.AllPerksBonus();
@@ -414,7 +417,7 @@ namespace InfectedServer.KILLSTREAKS
 
                 AfterDelay(750, () =>
                 {
-                    Notify("ShowStreakHUD", self, "All Specialist Perks", GetKillstreakDpadIcon("all_perks_bonus"), "All Proficiency!", "achieve_specialty_bonus", "mp_bonus_start");
+                    ScriptEvents.Raise("ShowStreakHUD", self, "All Specialist Perks", GetKillstreakDpadIcon("all_perks_bonus"), "All Proficiency!", "achieve_specialty_bonus", "mp_bonus_start");
 
                     Say(self, "^8" + self.Name + "^7: I got a juggernaut^7 !", "^9" + self.Name + "^7: I got a juggernaut^7 !");
 
@@ -428,7 +431,7 @@ namespace InfectedServer.KILLSTREAKS
             {
                 if (Entity.GetEntity(i).IsPlayer)
                 {
-                    if (Entity.GetEntity(i).GetField<string>("SessionTeam") == self.GetField<string>("SessionTeam"))
+                    if (Entity.GetEntity(i).SessionTeam == self.SessionTeam)
                         Utilities.RawSayTo(Entity.GetEntity(i), messageFriendly);
                     else
                         Utilities.RawSayTo(Entity.GetEntity(i), messageEnemy);

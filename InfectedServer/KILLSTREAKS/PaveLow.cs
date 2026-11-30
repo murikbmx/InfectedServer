@@ -4,28 +4,37 @@ using System.Linq;
 using System.Text;
 using InfinityScript;
 
+using static InfinityScript.GSCFunctions;
 using static InfectedServer.LevelClass.INFO;
 
 namespace InfectedServer.KILLSTREAKS
 {
     public class PaveLow : BaseScript
     {
+        private readonly Dictionary<Entity, IDisposable> DamageSubs = new Dictionary<Entity, IDisposable>();
+
         public PaveLow()
         {
-            OnNotify("final_heli", (player) => StartPavelow(player.As<Entity>()));
+            ScriptEvents.On("final_heli", a => StartPavelow((Entity)a[0]));
         }
 
         public void StartPavelow(Entity player)
         {
+            if (!CanSpawnAirVehicle())
+            {
+                AirSpaceTooCrowded(player);
+                return;
+            }
+
             player.SetField("old_pos", player.Origin);
 
             player.GiveWeapon("heli_remote_mp");
             player.SwitchToWeapon("heli_remote_mp");
 
-            Entity heli = HeliSetup(player, player.GetField<Vector3>("angles").Y);
-            heli.Call("SetMaxPitchRoll", 35, 35);
-            heli.Call("SetYawSpeed", 80, 80);
-            heli.Call("SetSpeed", 100, 95);
+            Entity heli = HeliSetup(player, player.Angles.Y);
+            heli.SetMaxPitchRoll(35, 35);
+            heli.SetYawSpeed(80, 80);
+            heli.SetSpeed(100, 95);
 
             heli.SetField("owner", player);
 
@@ -52,22 +61,22 @@ namespace InfectedServer.KILLSTREAKS
 
         public void RemoteTurret(Entity player, Entity heli)
         {
-            Entity mgTurret = Function.Call<Entity>("spawnTurret", "misc_turret", heli.Origin, "pavelow_minigun_mp");
-            mgTurret.Call("linkTo", heli, "tag_origin", new Vector3(310, 0, -120), heli.GetField<Vector3>("angles"));
-            mgTurret.Call("setModel", "weapon_minigun");
-            mgTurret.Call("HideAllParts");
-            player.Call("HideAllParts");
-            mgTurret.Call("makeTurretOperable");
+            Entity mgTurret = SpawnTurret("misc_turret", heli.Origin, "pavelow_minigun_mp");
+            mgTurret.LinkTo(heli, "tag_origin", new Vector3(310, 0, -120), heli.Angles);
+            mgTurret.SetModel("weapon_minigun");
+            mgTurret.HideAllParts();
+            player.HideAllParts();
+            mgTurret.MakeTurretOperable();
 
             heli.SetField("turret", mgTurret);
 
-            player.Call("PlayerLinkWeaponViewToDelta", mgTurret, "tag_player", 0, 180, 180, 180, 80, false);
-            player.Call("PlayerLinkedSetViewZNear", false);
-            player.Call("PlayerLinkedSetUseBaseAngleForViewClamp", true);
-            player.Call("RemoteControlTurret", mgTurret);
+            player.PlayerLinkWeaponViewToDelta(mgTurret, "tag_player", 0, 180, 180, 180, 80, false);
+            player.PlayerLinkedSetViewZNear(false);
+            player.PlayerLinkedSetUseBaseAngleForViewClamp();
+            player.RemoteControlTurret(mgTurret);
 
-            player.Call("PlayerLinkTo", heli, "tag_origin", 0, 180, 180, 180, 80, false);
-            player.Call("ThermalVisionFOFOverlayOn");
+            player.PlayerLinkTo(heli, "tag_origin", 0, 180, 180, 180, 80, false);
+            player.ThermalVisionFOFOverlayOn();
             ThermalVision(player);
         }
 
@@ -75,18 +84,18 @@ namespace InfectedServer.KILLSTREAKS
         {
             bool inverted = false;
 
-            player.Call("notifyOnPlayerCommand", "switch thermal", "+usereload");
-            player.Call("notifyOnPlayerCommand", "switch thermal", "+activate");
+            player.NotifyOnPlayerCommand("switch thermal", "+usereload");
+            player.NotifyOnPlayerCommand("switch thermal", "+activate");
 
-            player.OnNotify("switch thermal", ent =>
+            player.OnNotify("switch thermal", p =>
             {
                 if (!player.CurrentWeapon.Contains("heli_remote_mp"))
                     return;
 
                 if (!inverted)
-                    player.Call("ThermalVisionOn");
+                    player.ThermalVisionOn();
                 else
-                    player.Call("ThermalVisionOff");
+                    player.ThermalVisionOff();
 
                 inverted = !inverted;
             });
@@ -97,8 +106,8 @@ namespace InfectedServer.KILLSTREAKS
             if (heli.HasField("delete"))
                 return;
 
-            heli.Call("SetVehGoalPos", endPos, stopAtPos);
-            heli.OnInterval(500, heli_ =>
+            heli.SetVehGoalPos(endPos, stopAtPos);
+            OnInterval(500, () =>
             {
                 if (heli.HasField("delete"))
                     return false;
@@ -120,29 +129,29 @@ namespace InfectedServer.KILLSTREAKS
             bool right_move = false;
             bool left_move = false;
 
-            player.Call("notifyOnPlayerCommand", "forward_press", "+forward");
-            player.Call("notifyOnPlayerCommand", "forward_unpress", "-forward");
+            player.NotifyOnPlayerCommand("forward_press", "+forward");
+            player.NotifyOnPlayerCommand("forward_unpress", "-forward");
 
-            player.Call("notifyOnPlayerCommand", "back_press", "+back");
-            player.Call("notifyOnPlayerCommand", "back_unpress", "-back");
+            player.NotifyOnPlayerCommand("back_press", "+back");
+            player.NotifyOnPlayerCommand("back_unpress", "-back");
 
-            player.Call("notifyOnPlayerCommand", "moveleft_press", "+moveleft");
-            player.Call("notifyOnPlayerCommand", "moveleft_unpress", "-moveleft");
+            player.NotifyOnPlayerCommand("moveleft_press", "+moveleft");
+            player.NotifyOnPlayerCommand("moveleft_unpress", "-moveleft");
 
-            player.Call("notifyOnPlayerCommand", "moveright_press", "+moveright");
-            player.Call("notifyOnPlayerCommand", "moveright_unpress", "-moveright");
+            player.NotifyOnPlayerCommand("moveright_press", "+moveright");
+            player.NotifyOnPlayerCommand("moveright_unpress", "-moveright");
 
-            player.OnNotify("forward_press", ent => forward_move = true);
-            player.OnNotify("forward_unpress", ent => forward_move = false);
+            player.OnNotify("forward_press", p => forward_move = true);
+            player.OnNotify("forward_unpress", p => forward_move = false);
 
-            player.OnNotify("back_press", ent => back_move = true);
-            player.OnNotify("back_unpress", ent => back_move = false);
+            player.OnNotify("back_press", p => back_move = true);
+            player.OnNotify("back_unpress", p => back_move = false);
 
-            player.OnNotify("moveleft_press", ent => left_move = true);
-            player.OnNotify("moveleft_unpress", ent => left_move = false);
+            player.OnNotify("moveleft_press", p => left_move = true);
+            player.OnNotify("moveleft_unpress", p => left_move = false);
 
-            player.OnNotify("moveright_press", ent => right_move = true);
-            player.OnNotify("moveright_unpress", ent => right_move = false);
+            player.OnNotify("moveright_press", p => right_move = true);
+            player.OnNotify("moveright_unpress", p => right_move = false);
 
 
 
@@ -156,22 +165,22 @@ namespace InfectedServer.KILLSTREAKS
                 if (!(forward_move || back_move || right_move || left_move))
                     return true;
 
-                lbAngles = heli.GetField<Vector3>("Angles");
+                lbAngles = heli.Angles;
                 origin = heli.Origin;
-                forward = Function.Call<Vector3>("AnglesToForward", lbAngles);
+                forward = AnglesToForward(lbAngles);
 
 
                 if (forward_move)
-                    heli.Call("SetVehGoalPos", new Vector3((origin + forward * 256).X, (origin + forward * 256).Y, heli.Origin.Z), true);
+                    heli.SetVehGoalPos(new Vector3((origin + forward * 256).X, (origin + forward * 256).Y, heli.Origin.Z), true);
 
                 if (back_move)
-                    heli.Call("SetVehGoalPos", new Vector3((origin + forward * -256).X, (origin + forward * -256).Y, heli.Origin.Z), true);
+                    heli.SetVehGoalPos(new Vector3((origin + forward * -256).X, (origin + forward * -256).Y, heli.Origin.Z), true);
 
                 if (left_move)
-                    heli.Call("SetGoalYaw", heli.GetField<Vector3>("Angles").Y + 25);
+                    heli.SetGoalYaw(heli.Angles.Y + 25);
 
                 if (right_move)
-                    heli.Call("SetGoalYaw", heli.GetField<Vector3>("Angles").Y - 25);
+                    heli.SetGoalYaw(heli.Angles.Y - 25);
 
                 return true;
             });
@@ -179,18 +188,19 @@ namespace InfectedServer.KILLSTREAKS
 
         public void DamageHandler(Entity heli)
         {
-            heli.Call("setCanDamage", true);
+            heli.SetCanDamage(true);
             heli.Health = 1000; // keep it from dying anywhere in code
-            heli.SetField("maxHealth", 1000); // this is the health we'll check
+            heli.MaxHealth = 1000; // this is the health we'll check
 
-            heli.OnNotify("damage", (ent, damage, attacker, direction_vec, point, sMeansOfDeath, modelName, tagName, partName, iDFlags, sWeapon) =>
+            DamageSubs[heli] = heli.OnNotify("damage", p =>
             {
                 if (heli.HasField("delete"))
                     return;
 
-                string weapon = (string)sWeapon;
+                Entity attacker = p[1].As<Entity>();
+                string weapon = (string)p[9];
 
-                Notify("damage_feedback", attacker, "damage_feedback");
+                ScriptEvents.Raise("damage_feedback", attacker, "damage_feedback");
 
                 if (weapon.Contains("stinger"))
                     DestroyPavelow(heli, true);
@@ -202,27 +212,37 @@ namespace InfectedServer.KILLSTREAKS
             if (isExplosive)
             {
                 double rot = new Random().Next(0, 360);
-                Entity explosionEffect = Function.Call<Entity>("spawnFx", Function.Call<int>("loadfx", "explosions/tanker_explosion"), heli.Origin, new Vector3(0, 0, 1), new Vector3((float)Math.Cos(rot), (float)Math.Sin(rot), 0));
-                Function.Call("triggerFx", explosionEffect);
-                Function.Call("playSoundAtPos", heli.Origin, "exp_suitcase_bomb_main");
+                Entity explosionEffect = SpawnFX(LoadFX("explosions/tanker_explosion"), heli.Origin, new Vector3(0, 0, 1), new Vector3((float)Math.Cos(rot), (float)Math.Sin(rot), 0));
+                TriggerFX(explosionEffect);
+                PlaySoundAtPos(heli.Origin, "exp_suitcase_bomb_main");
             }
 
-            if (heli.GetField<Entity>("owner").IsPlayer)
+            Entity owner = heli.GetField<Entity>("owner");
+
+            if (owner.IsPlayer)
             {
-                Function.Call("RadiusDamage", heli.GetField<Entity>("owner").Origin, 10, 10000, 10000, heli.GetField<Entity>("owner"), "MOD_EXPLOSIVE", "stinger_mp");
-                heli.GetField<Entity>("owner").Call("ThermalVisionFOFOverlayOff");
-                heli.GetField<Entity>("owner").Call("ThermalVisionOff");
+                owner.RadiusDamage(owner.Origin, 10, 10000, 10000, owner, "MOD_EXPLOSIVE", "stinger_mp");
+                owner.ThermalVisionFOFOverlayOff();
+                owner.ThermalVisionOff();
             }
 
             VEHICLES.Remove(heli);
             heli.SetField("delete", 1);
-            heli.GetField<Entity>("turret").Call("Delete");
-            heli.Call("Delete");
+
+            if (DamageSubs.TryGetValue(heli, out IDisposable sub))
+            {
+                sub.Dispose();
+                DamageSubs.Remove(heli);
+            }
+
+            heli.GetField<Entity>("turret").Delete();
+            heli.Delete();
         }
 
         public Entity HeliSetup(Entity owner, float yaw)
         {
-            Entity heli = Function.Call<Entity>("spawnHelicopter", owner, GetPathStart(owner.Origin, yaw), new Vector3(0, yaw, 0), "pavelow_mp", "vehicle_pavelow");
+            Entity heli = SpawnHelicopter(owner, GetPathStart(owner.Origin, yaw), new Vector3(0, yaw, 0), "pavelow_mp", "vehicle_pavelow");
+            heli.ClearFields("owner", "turret", "delete");
             VEHICLES.Add(heli);
             return heli;
         }
@@ -234,8 +254,8 @@ namespace InfectedServer.KILLSTREAKS
 
             Vector3 direction = new Vector3(0, yaw, 0);
 
-            Vector3 startPoint = coord + (Function.Call<Vector3>("AnglesToForward", direction) * (-1 * lbHalfDistance));
-            startPoint += new Vector3((Function.Call<float>("randomfloat", 2) - 1) * pathRandomness, (Function.Call<float>("randomfloat", 2) - 1) * pathRandomness, AIR_HEIGHT);
+            Vector3 startPoint = coord + (AnglesToForward(direction) * (-1 * lbHalfDistance));
+            startPoint += new Vector3((RandomFloat(2) - 1) * pathRandomness, (RandomFloat(2) - 1) * pathRandomness, AIR_HEIGHT);
 
             startPoint.Z = AIR_HEIGHT;
 
@@ -249,8 +269,8 @@ namespace InfectedServer.KILLSTREAKS
 
             Vector3 direction = new Vector3(0, yaw, 0);
 
-            Vector3 endPoint = coord + (Function.Call<Vector3>("AnglesToForward", direction) * (lbHalfDistance));
-            endPoint += new Vector3((Function.Call<float>("randomfloat", 2) - 1) * pathRandomness, (Function.Call<float>("randomfloat", 2) - 1) * pathRandomness, AIR_HEIGHT);
+            Vector3 endPoint = coord + (AnglesToForward(direction) * (lbHalfDistance));
+            endPoint += new Vector3((RandomFloat(2) - 1) * pathRandomness, (RandomFloat(2) - 1) * pathRandomness, AIR_HEIGHT);
 
             endPoint.Z = AIR_HEIGHT;
 

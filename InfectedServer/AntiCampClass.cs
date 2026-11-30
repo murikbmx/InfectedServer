@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 
+using static InfinityScript.GSCFunctions;
 using static InfectedServer.LevelClass.INFO;
 using static InfectedServer.SoundClass;
 
@@ -14,11 +15,11 @@ namespace InfectedServer
     {
         private List<Entity> AnticamperList = new List<Entity>();
 
-        private int AnticampExplosive = Function.Call<int>("loadfx", "explosions/tanker_explosion");
+        private int AnticampExplosive = LoadFX("explosions/tanker_explosion");
 
         public AntiCampClass()
         {
-            OnNotify("anticamp_start", (player) => AfterDelay(250, () => StartAntiCamp(player.As<Entity>())));
+            ScriptEvents.On("anticamp_start", a => AfterDelay(250, () => StartAntiCamp((Entity)a[0])));
         }
 
         private void StartAntiCamp(Entity player)
@@ -30,12 +31,15 @@ namespace InfectedServer
 
             Vector3 oldPos = player.Origin;
 
-            player.Call("iPrintLnBold", "^1Ruuuuuuuuuuuuuun!");
+            player.IPrintLnBold("^1Ruuuuuuuuuuuuuun!");
             PlayLeaderDialog(player, "pushforward");
             AfterDelay(7500, () =>
             {
-                player.OnInterval(7500, p =>
+                OnInterval(7500, () =>
                 {
+                    if (!player.IsPlayer)
+                        return false;
+
                     Vector3 newPos = player.Origin;
 
                     if (player.CurrentWeapon.Contains("ac130"))
@@ -43,24 +47,24 @@ namespace InfectedServer
 
                     if (oldPos.DistanceTo(player.Origin) < 384)
                     {
-                        player.Call("iPrintLnBold", "^1Run or die!");
+                        player.IPrintLnBold("^1Run or die!");
 
                         PlayLeaderDialog(player, "pushforward");
 
 
                         if (player.Health > 200)
-                            Function.Call("RadiusDamage", player.Origin, 10, 100, 100, player, "MOD_EXPLOSIVE", "bomb_site_mp");
+                            player.RadiusDamage(player.Origin, 10, 100, 100, player, "MOD_EXPLOSIVE", "bomb_site_mp");
 
                         if (player.Health <= 100)
-                            Function.Call("RadiusDamage", player.Origin, 10, 20, 20, player, "MOD_EXPLOSIVE", "bomb_site_mp");
+                            player.RadiusDamage(player.Origin, 10, 20, 20, player, "MOD_EXPLOSIVE", "bomb_site_mp");
 
 
-                        return player.IsAlive && player.GetField<string>("SessionTeam") == "allies";
+                        return player.IsAlive && player.SessionTeam == "allies";
                     }
 
                     AfterDelay(250, () => oldPos = player.Origin);
 
-                    return player.IsAlive && player.GetField<string>("SessionTeam") == "allies";
+                    return player.IsAlive && player.SessionTeam == "allies";
                 });
             });
         }
@@ -70,10 +74,10 @@ namespace InfectedServer
             if (weapon == "bomb_site_mp")
             {
                 double rot = new Random().Next(0, 360);
-                Entity explosionEffect = Function.Call<Entity>("spawnFx", AnticampExplosive, player.Origin + new Vector3(0, 0, 50), new Vector3(0, 0, 1), new Vector3((float)Math.Cos(rot), (float)Math.Sin(rot), 0));
-                Function.Call("triggerFx", explosionEffect);
+                Entity explosionEffect = SpawnFX(AnticampExplosive, player.Origin + new Vector3(0, 0, 50), new Vector3(0, 0, 1), new Vector3((float)Math.Cos(rot), (float)Math.Sin(rot), 0));
+                TriggerFX(explosionEffect);
 
-                Function.Call("playSoundAtPos", player.Origin, "exp_suitcase_bomb_main");
+                PlaySoundAtPos(player.Origin, "exp_suitcase_bomb_main");
             }
         }
     }

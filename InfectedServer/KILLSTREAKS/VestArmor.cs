@@ -15,8 +15,8 @@ namespace InfectedServer.KILLSTREAKS
 
 		public VestArmor()
 		{
-			OnNotify("set_vest_armor", (player) => SetLightArmor(player.As<Entity>()));
-			OnNotify("remove_vest_armor", (player) => RemoveLightArmor(player.As<Entity>()));
+			ScriptEvents.On("set_vest_armor", a => SetLightArmor((Entity)a[0]));
+			ScriptEvents.On("remove_vest_armor", a => RemoveLightArmor((Entity)a[0]));
 		}
 
 		public void SetLightArmor(Entity player)
@@ -33,8 +33,8 @@ namespace InfectedServer.KILLSTREAKS
 
 			player.SetField("combathigh_overlay", new Parameter(player.CreateTemplateOverlay("combathigh_overlay")));
 
-			player.SetField("maxhealth", lightArmorHP);
-			player.SetField("health", player.GetField<int>("maxhealth"));
+			player.MaxHealth = lightArmorHP;
+			player.Health = player.MaxHealth;
 		}
 
 		public override void OnPlayerDamage(Entity player, Entity inflictor, Entity attacker, int damage, int dFlags, string mod, string weapon, Vector3 point, Vector3 dir, string hitLoc)
@@ -43,8 +43,8 @@ namespace InfectedServer.KILLSTREAKS
 			{
 				if (player.IsPlayer && attacker.IsPlayer && VestList.Contains(player))
 				{
-					if (attacker.GetField<string>("SessionTeam") == "axis")
-						Notify("damage_feedback", attacker, "damage_feedback_lightarmor");
+					if (attacker.SessionTeam == "axis")
+						ScriptEvents.Raise("damage_feedback", attacker, "damage_feedback_lightarmor");
 				}
 			}
 			catch (Exception ex)
@@ -62,9 +62,9 @@ namespace InfectedServer.KILLSTREAKS
 		public void RemoveLightArmor(Entity player)
 		{
 			VestList.Remove(player);
-			player.GetField<HudElem>("combathigh_overlay").Call("destroy");
+			player.GetField<HudElem>("combathigh_overlay").Destroy();
 
-			player.SetField("maxhealth", 100);
+			player.MaxHealth = 100;
 		}
 	}
 }

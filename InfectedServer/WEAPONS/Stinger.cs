@@ -6,6 +6,7 @@ using InfinityScript;
 
 using InfectedServer.KILLSTREAKS;
 
+using static InfinityScript.GSCFunctions;
 using static InfectedServer.LevelClass.INFO;
 
 namespace InfectedServer.WEAPONS
@@ -14,7 +15,7 @@ namespace InfectedServer.WEAPONS
 	{
 		public Stinger()
 		{
-			OnNotify("stinger_init", (player) => StingerUsageLoop((Entity)player));
+			ScriptEvents.On("stinger_init", a => StingerUsageLoop((Entity)a[0]));
 		}
 
 		public void InitStingerUsage(Entity player)
@@ -31,7 +32,7 @@ namespace InfectedServer.WEAPONS
 			player.Notify("stop_javelin_locking_feedback");
 			player.Notify("stop_javelin_locked_feedback");
 
-			player.Call("WeaponLockFree");
+			player.WeaponLockFree();
 
 			InitStingerUsage(player);
 		}
@@ -46,15 +47,15 @@ namespace InfectedServer.WEAPONS
 
 		public static bool LockSightTest(Entity self, Entity target)
 		{
-			Vector3 eyePos = self.Call<Vector3>("GetEye");
+			Vector3 eyePos = self.GetEye();
 
-			if (Function.Call<int>("SightTracePassed", eyePos, target.Origin, false, target) == 1)
+			if (SightTracePassed(eyePos, target.Origin, false, target))
 				return true;
 
-			if (Function.Call<int>("SightTracePassed", eyePos, target.Call<Vector3>("GetPointInBounds", new Vector3(1, 0, 0)), false, target) == 1)
+			if (SightTracePassed(eyePos, target.GetPointInBounds(new Vector3(1, 0, 0)), false, target))
 				return true;
 
-			if (Function.Call<int>("SightTracePassed", eyePos, target.Call<Vector3>("GetPointInBounds", new Vector3(-1, 0, 0)), false, target) == 1)
+			if (SightTracePassed(eyePos, target.GetPointInBounds(new Vector3(-1, 0, 0)), false, target))
 				return true;
 
 			return false;
@@ -62,9 +63,9 @@ namespace InfectedServer.WEAPONS
 
 		public bool StillValidStingerLock(Entity self, Entity ent)
 		{
-			if (ent.Call<int>("IsDefined") == 0)
+			if (!IsDefined(ent))
 				return false;
-			if (self.Call<int>("WorldPointInReticle_Circle", ent.Origin, 65, 85) == 0)
+			if (!self.WorldPointInReticle_Circle(ent.Origin, 65, 85))
 				return false;
 
 			return true;
@@ -72,12 +73,12 @@ namespace InfectedServer.WEAPONS
 
 		public void LoopStingerLockingFeedback(Entity player)
 		{
-			player.Call("playLocalSound", "stinger_locking");
+			player.PlayLocalSound("stinger_locking");
 		}
 
 		public void LoopStingerLockedFeedback(Entity player)
 		{
-			player.Call("playLocalSound", "stinger_locked");
+			player.PlayLocalSound("stinger_locked");
 		}
 
 		public bool SoftSightTest(Entity player)
@@ -91,9 +92,9 @@ namespace InfectedServer.WEAPONS
 			}
 
 			if (player.GetField<int>("stingerLostSightlineTime") == 0)
-				player.SetField("stingerLostSightlineTime", Function.Call<int>("getTime"));
+				player.SetField("stingerLostSightlineTime", GetTime());
 
-			int timePassed = Function.Call<int>("getTime") - player.GetField<int>("stingerLostSightlineTime");
+			int timePassed = GetTime() - player.GetField<int>("stingerLostSightlineTime");
 
 			if (timePassed >= LOST_SIGHT_LIMIT)
 			{
@@ -116,15 +117,18 @@ namespace InfectedServer.WEAPONS
 
 			List<Entity> TargetsInReticle = new List<Entity>();
 
-			player.OnInterval(500, e =>
+			OnInterval(500, () =>
 			{
+				if (!player.IsPlayer)
+					return false;
+
 				if (player.CurrentWeapon != "stinger_mp")
 				{
 					ResetStingerLocking(player);
 					return true;
 				}
 
-				if (player.Call<float>("PlayerAds") < 0.95f)
+				if (player.PlayerAds() < 0.95f)
 				{
 					ResetStingerLocking(player);
 					return true;
@@ -132,7 +136,7 @@ namespace InfectedServer.WEAPONS
 
 				foreach (Entity target in GetTargets())
 				{
-					bool insideReticle = player.Call<int>("WorldPointInReticle_Circle", target.Origin, 65, 75) > 0;
+					bool insideReticle = player.WorldPointInReticle_Circle(target.Origin, 65, 75);
 
 					if (!insideReticle)
 						continue;
@@ -151,7 +155,7 @@ namespace InfectedServer.WEAPONS
 					else if (targetEntity == AC130_MODEL_LEVEL)
 						BadLock(player, targetEntity);
 					else
-						player.Call("WeaponLockFinalize", targetEntity, new Vector3(0, 0, 0));
+						player.WeaponLockFinalize(targetEntity);
 
 					LoopStingerLockedFeedback(player);
 				}
@@ -165,7 +169,8 @@ namespace InfectedServer.WEAPONS
 
 		public void BadLock(Entity player, Entity target)
 		{
-			player.Call("WeaponLockFinalize", target, new Vector3(0, 0, -256));
+			// IS 1.0 passed an offset (0, 0, -256) here; the new WeaponLockFinalize has no offset overload.
+			player.WeaponLockFinalize(target);
 		}
 
 		public List<Entity> GetTargets()

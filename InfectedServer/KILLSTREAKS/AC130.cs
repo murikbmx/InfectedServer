@@ -4,6 +4,7 @@ using System.Linq;
 using System.Text;
 
 using InfinityScript;
+using static InfinityScript.GSCFunctions;
 using static InfectedServer.LevelClass.INFO;
 using static InfectedServer.SoundClass;
 
@@ -25,7 +26,7 @@ namespace InfectedServer.KILLSTREAKS
 
 		public AC130()
 		{
-			OnNotify("ac130", (owner, pos) => StartAC130(owner.As<Entity>()));
+			ScriptEvents.On("ac130", a => StartAC130((Entity)a[0]));
 		}
 
 		public void StartAC130(Entity player)
@@ -37,11 +38,11 @@ namespace InfectedServer.KILLSTREAKS
 			player.GiveWeapon("ac130_25mm_mp");
 			player.SwitchToWeapon("ac130_105mm_mp");
 
-			player.Call("SetPlayerData", "ac130Ammo105mm", player.Call<int>("GetWeaponAmmoClip", "ac130_105mm_mp"));
-			player.Call("SetPlayerData", "ac130Ammo40mm", player.Call<int>("GetWeaponAmmoClip", "ac130_40mm_mp"));
-			player.Call("SetPlayerData", "ac130Ammo25mm", player.Call<int>("GetWeaponAmmoClip", "ac130_25mm_mp"));
+			player.SetPlayerData("ac130Ammo105mm", player.GetWeaponAmmoClip("ac130_105mm_mp"));
+			player.SetPlayerData("ac130Ammo40mm", player.GetWeaponAmmoClip("ac130_40mm_mp"));
+			player.SetPlayerData("ac130Ammo25mm", player.GetWeaponAmmoClip("ac130_25mm_mp"));
 
-			player.Call("ThermalVisionFOFOverlayOn");
+			player.ThermalVisionFOFOverlayOn();
 
 			AttachPlayer(player);
 			WeaponFiredThread(player);
@@ -59,27 +60,27 @@ namespace InfectedServer.KILLSTREAKS
 		{
 			bool inverted = false;
 
-			player.Call("VisionSetThermalForPlayer", "ac130_enhanced_mp", 1);
+			player.VisionSetThermalForPlayer("ac130_enhanced_mp", 1);
 			overlay["thermal_vision"].Alpha = 0.25f;
 			overlay["enhanced_vision"].Alpha = 1;
 
-			player.Call("notifyOnPlayerCommand", "switch thermal", "+usereload");
-			player.Call("notifyOnPlayerCommand", "switch thermal", "+activate");
+			player.NotifyOnPlayerCommand("switch thermal", "+usereload");
+			player.NotifyOnPlayerCommand("switch thermal", "+activate");
 
-			player.OnNotify("switch thermal", ent =>
+			player.OnNotify("switch thermal", p =>
 			{
 				if (!player.CurrentWeapon.Contains("ac130"))
 					return;
 
 				if (!inverted)
 				{
-					player.Call("ThermalVisionOn");
+					player.ThermalVisionOn();
 					overlay["thermal_vision"].Alpha = 1;
 					overlay["enhanced_vision"].Alpha = 0.25f;
 				}
 				else
 				{
-					player.Call("ThermalVisionOff");
+					player.ThermalVisionOff();
 					overlay["thermal_vision"].Alpha = 0.25f;
 					overlay["enhanced_vision"].Alpha = 1;
 				}
@@ -114,14 +115,14 @@ namespace InfectedServer.KILLSTREAKS
 		public void AC130End(Entity player, Dictionary<string, HudElem> overlay, HudElem timer)
 		{
 			foreach (var over in overlay.Values)
-				over.Call("Destroy");
+				over.Destroy();
 
-			timer.Call("Destroy");
+			timer.Destroy();
 
-			player.Call("UnLink");
-			player.Call("ThermalVisionOff");
-			player.Call("ThermalVisionFOFOverlayOff");
-			player.Call("setBlurForPlayer", 0, 0);
+			player.Unlink();
+			player.ThermalVisionOff();
+			player.ThermalVisionFOFOverlayOff();
+			player.SetBlurForPlayer(0, 0);
 
 			player.TakeWeapon("ac130_105mm_mp");
 			player.TakeWeapon("ac130_40mm_mp");
@@ -140,13 +141,13 @@ namespace InfectedServer.KILLSTREAKS
 			if (!player.IsAlive)
 				return;
 
-			player.Call("PlayerLinkWeaponviewToDelta", AC130_LEVEL, "tag_player", 1.0f, 35, 35, 35, 35);
-			player.Call("SetPlayerAngles", AC130_LEVEL.Call<Vector3>("GetTagAngles", "tag_player"));
+			player.PlayerLinkWeaponViewToDelta(AC130_LEVEL, "tag_player", 1.0f, 35, 35, 35, 35);
+			player.SetPlayerAngles(AC130_LEVEL.GetTagAngles("tag_player"));
 		}
 
 		public void WeaponFiredThread(Entity player)
 		{
-			OnNotify("weapon_fired", (weaponName) =>
+			GameNotify.On("weapon_fired", (ent, p) =>
 			{
 				if (!AC130_IS_USE)
 					return;
@@ -164,15 +165,15 @@ namespace InfectedServer.KILLSTREAKS
 					switch (weapon)
 					{
 						case "ac130_105mm_mp":
-							Function.Call("earthquake", .2f, 1, AC130_MODEL_LEVEL.Origin, 1000);
-							player.Call("SetPlayerData", "ac130Ammo105mm", player.Call<int>("GetWeaponAmmoClip", weapon));
+							Earthquake(.2f, 1, AC130_MODEL_LEVEL.Origin, 1000);
+							player.SetPlayerData("ac130Ammo105mm", player.GetWeaponAmmoClip(weapon));
 							break;
 						case "ac130_40mm_mp":
-							Function.Call("earthquake", .1f, .5f, AC130_MODEL_LEVEL.Origin, 1000);
-							player.Call("SetPlayerData", "ac130Ammo40mm", player.Call<int>("GetWeaponAmmoClip", weapon));
+							Earthquake(.1f, .5f, AC130_MODEL_LEVEL.Origin, 1000);
+							player.SetPlayerData("ac130Ammo40mm", player.GetWeaponAmmoClip(weapon));
 							break;
 						case "ac130_25mm_mp":
-							player.Call("SetPlayerData", "ac130Ammo25mm", player.Call<int>("GetWeaponAmmoClip", weapon));
+							player.SetPlayerData("ac130Ammo25mm", player.GetWeaponAmmoClip(weapon));
 							break;
 					}
 
@@ -185,7 +186,7 @@ namespace InfectedServer.KILLSTREAKS
 
 		public void ShotFired(Entity player)
 		{
-			OnNotify("projectile_impact", (weaponName, position, radius) =>
+			GameNotify.On("projectile_impact", (ent, p) =>
 			{
 				if (!AC130_IS_USE)
 					return;
@@ -196,13 +197,14 @@ namespace InfectedServer.KILLSTREAKS
 				if (!player.IsAlive)
 					return;
 
-				string weapName = weaponName.As<string>();
+				string weapName = (string)p[0];
+				Vector3 position = p[1].As<Vector3>();
 
 				if (weapName.Contains("105"))
-					Function.Call("earthquake", 0.5f, 1, position, 3500);
+					Earthquake(0.5f, 1, position, 3500);
 
 				if (weapName.Contains("40"))
-					Function.Call("earthquake", 0.2f, .5f, position, 2000);
+					Earthquake(0.2f, .5f, position, 2000);
 			});
 		}
 
@@ -219,18 +221,18 @@ namespace InfectedServer.KILLSTREAKS
 				if (!player.IsAlive)
 					return;
 
-				player.Call("SetWeaponAmmoClip", weapon, 99999);
+				player.SetWeaponAmmoClip(weapon, 99999);
 
 				switch (weapon)
 				{
 					case "ac130_105mm_mp":
-						player.Call("SetPlayerData", "ac130Ammo105mm", player.Call<int>("GetWeaponAmmoClip", weapon));
+						player.SetPlayerData("ac130Ammo105mm", player.GetWeaponAmmoClip(weapon));
 						break;
 					case "ac130_40mm_mp":
-						player.Call("SetPlayerData", "ac130Ammo40mm", player.Call<int>("GetWeaponAmmoClip", weapon));
+						player.SetPlayerData("ac130Ammo40mm", player.GetWeaponAmmoClip(weapon));
 						break;
 					case "ac130_25mm_mp":
-						player.Call("SetPlayerData", "ac130Ammo25mm", player.Call<int>("GetWeaponAmmoClip", weapon));
+						player.SetPlayerData("ac130Ammo25mm", player.GetWeaponAmmoClip(weapon));
 						break;
 				}
 			});
@@ -240,49 +242,48 @@ namespace InfectedServer.KILLSTREAKS
 		{
 			Dictionary<string, HudElem> overlay = new Dictionary<string, HudElem>()
 			{
-				["thermal_vision"] = HudElem.NewClientHudElem(player),
-				["enhanced_vision"] = HudElem.NewClientHudElem(player)
+				["thermal_vision"] = NewClientHudElem(player),
+				["enhanced_vision"] = NewClientHudElem(player)
 			};
 
 			overlay["thermal_vision"].X = 200;
 			overlay["thermal_vision"].Y = 0;
-			overlay["thermal_vision"].AlignX = "left";
-			overlay["thermal_vision"].AlignY = "top";
-			overlay["thermal_vision"].HorzAlign = "left";
-			overlay["thermal_vision"].VertAlign = "top";
+			overlay["thermal_vision"].AlignX = HudElem.XAlignments.Left;
+			overlay["thermal_vision"].AlignY = HudElem.YAlignments.Top;
+			overlay["thermal_vision"].HorzAlign = HudElem.HorzAlignments.Left;
+			overlay["thermal_vision"].VertAlign = HudElem.VertAlignments.Top;
 			overlay["thermal_vision"].FontScale = 2.5f;
 			overlay["thermal_vision"].SetText("FLIR");
 			overlay["thermal_vision"].Alpha = 1;
 
 			overlay["enhanced_vision"].X = -200;
 			overlay["enhanced_vision"].Y = 0;
-			overlay["enhanced_vision"].AlignX = "right";
-			overlay["enhanced_vision"].AlignY = "top";
-			overlay["enhanced_vision"].HorzAlign = "right";
-			overlay["enhanced_vision"].VertAlign = "top";
+			overlay["enhanced_vision"].AlignX = HudElem.XAlignments.Right;
+			overlay["enhanced_vision"].AlignY = HudElem.YAlignments.Top;
+			overlay["enhanced_vision"].HorzAlign = HudElem.HorzAlignments.Right;
+			overlay["enhanced_vision"].VertAlign = HudElem.VertAlignments.Top;
 			overlay["enhanced_vision"].FontScale = 2.5f;
 			overlay["enhanced_vision"].SetText("OPT");
 			overlay["enhanced_vision"].Alpha = 1;
 
-			player.Call("setBlurForPlayer", 1.2f, 0);
+			player.SetBlurForPlayer(1.2f, 0);
 
 			return overlay;
 		}
 
 		public HudElem Timer(Entity player, int duration)
 		{
-			HudElem timer = HudElem.NewClientHudElem(player);
+			HudElem timer = NewClientHudElem(player);
 			timer.X = -100;
 			timer.Y = 0;
-			timer.AlignX = "right";
-			timer.AlignY = "bottom";
-			timer.HorzAlign = "right_adjustable";
-			timer.VertAlign = "bottom_adjustable";
+			timer.AlignX = HudElem.XAlignments.Right;
+			timer.AlignY = HudElem.YAlignments.Bottom;
+			timer.HorzAlign = HudElem.HorzAlignments.Right_Adjustable;
+			timer.VertAlign = HudElem.VertAlignments.Bottom_Adjustable;
 			timer.FontScale = 2.5f;
-			timer.Call("SetTimer", duration);
+			timer.SetTimer(duration);
 			timer.Alpha = 1;
 			return timer;
 		}
 	}
 }
-

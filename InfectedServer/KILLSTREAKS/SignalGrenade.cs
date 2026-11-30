@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
+using static InfinityScript.GSCFunctions;
 using static InfectedServer.DebugClass;
 using static InfectedServer.LevelClass.INFO;
 using InfinityScript;
@@ -12,27 +13,37 @@ namespace InfectedServer.KILLSTREAKS
     {
         public SignalGrenade()
         {
-            OnNotify("grenade_fire", (ent, weapon) =>
+            GameNotify.On("grenade_fire", (ent, p) =>
             {
                 try
                 {
-                    String weaponName = (String)weapon;
-                    Entity grenade = (Entity)ent;
+                    Entity grenade = p[0].As<Entity>();
+                    String weaponName = (string)p[1];
 
                     if (weaponName == GetKillstreakWeapon("airdrop_assault"))
                     {
-                        grenade.OnNotify("missile_stuck", (g, pos) =>
+                        OnStuck(grenade, () =>
                         {
-                            if (Function.Call<Entity>("GetMissileOwner", grenade).HasWeapon(GetKillstreakWeapon("airdrop_assault")))
+                            if (GetMissileOwner(grenade).HasWeapon(GetKillstreakWeapon("airdrop_assault")))
                             {
-                                Notify("harrier", Function.Call<Entity>("GetMissileOwner", grenade), grenade.Origin);
+                                if (!CanSpawnAirVehicle())
+                                {
+                                    // Keep the streak: refill the marker so it can be thrown again later.
+                                    Entity owner = GetMissileOwner(grenade);
+                                    AirSpaceTooCrowded(owner);
+                                    owner.GiveMaxAmmo(GetKillstreakWeapon("airdrop_assault"));
+                                    grenade.Detonate();
+                                    return;
+                                }
 
-                                Function.Call<Entity>("GetMissileOwner", grenade).Call("SetPlayerData", "killstreaksState", "hasStreak", 1, false);
-                                Function.Call<Entity>("GetMissileOwner", grenade).Call("SetPlayerData", "killstreaksState", "icons", 1, GetKillstreakIndex("airdrop_assault"));
+                                ScriptEvents.Raise("harrier", GetMissileOwner(grenade), grenade.Origin);
 
-                                Function.Call<Entity>("GetMissileOwner", grenade).TakeWeapon(GetKillstreakWeapon("airdrop_assault"));
+                                GetMissileOwner(grenade).SetPlayerData("killstreaksState", "hasStreak", 1, false);
+                                GetMissileOwner(grenade).SetPlayerData("killstreaksState", "icons", 1, GetKillstreakIndex("airdrop_assault"));
 
-                                g.Call("Detonate");
+                                GetMissileOwner(grenade).TakeWeapon(GetKillstreakWeapon("airdrop_assault"));
+
+                                grenade.Detonate();
 
                                 return;
                             }
@@ -41,18 +52,18 @@ namespace InfectedServer.KILLSTREAKS
 
                     if (weaponName == GetKillstreakWeapon("airdrop_juggernaut"))
                     {
-                        grenade.OnNotify("missile_stuck", (g, pos) =>
+                        OnStuck(grenade, () =>
                         {
-                            if (Function.Call<Entity>("GetMissileOwner", grenade).HasWeapon(GetKillstreakWeapon("airdrop_juggernaut")))
+                            if (GetMissileOwner(grenade).HasWeapon(GetKillstreakWeapon("airdrop_juggernaut")))
                             {
-                                Notify("jugg", Function.Call<Entity>("GetMissileOwner", grenade), grenade.Origin);
+                                ScriptEvents.Raise("jugg", GetMissileOwner(grenade), grenade.Origin);
 
-                                Function.Call<Entity>("GetMissileOwner", grenade).Call("SetPlayerData", "killstreaksState", "hasStreak", 3, false);
-                                Function.Call<Entity>("GetMissileOwner", grenade).Call("SetPlayerData", "killstreaksState", "icons", 3, GetKillstreakIndex("airdrop_juggernaut"));
+                                GetMissileOwner(grenade).SetPlayerData("killstreaksState", "hasStreak", 3, false);
+                                GetMissileOwner(grenade).SetPlayerData("killstreaksState", "icons", 3, GetKillstreakIndex("airdrop_juggernaut"));
 
-                                Function.Call<Entity>("GetMissileOwner", grenade).TakeWeapon(GetKillstreakWeapon("airdrop_juggernaut"));
+                                GetMissileOwner(grenade).TakeWeapon(GetKillstreakWeapon("airdrop_juggernaut"));
 
-                                g.Call("Detonate");
+                                grenade.Detonate();
 
                                 return;
                             }
@@ -61,23 +72,24 @@ namespace InfectedServer.KILLSTREAKS
 
                     if (weaponName == GetKillstreakWeapon("deployable_vest"))
                     {
-                        grenade.OnNotify("missile_stuck", (g, pos) =>
+                        OnStuck(grenade, () =>
                         {
-                            if (Function.Call<Entity>("GetMissileOwner", grenade).HasWeapon(GetKillstreakWeapon("deployable_vest")))
+                            if (GetMissileOwner(grenade).HasWeapon(GetKillstreakWeapon("deployable_vest")))
                             {
-                                Notify("Deploy_Stuck", Function.Call<Entity>("GetMissileOwner", grenade), grenade);
+                                ScriptEvents.Raise("Deploy_Stuck", GetMissileOwner(grenade), grenade);
 
-                                Entity box = Function.Call<Entity>("Spawn", "script_model", grenade.Origin);
-                                box.Call("SetModel", "com_deploy_ballistic_vest_friend_world");
-                                box.SetField("owner", Function.Call<Entity>("GetMissileOwner", grenade));
+                                Entity box = Spawn("script_model", grenade.Origin);
+                                box.ClearFields("owner", "streakName");
+                                box.SetModel("com_deploy_ballistic_vest_friend_world");
+                                box.SetField("owner", GetMissileOwner(grenade));
                                 box.SetField("streakName", "deployable_vest");
 
-                                Notify("run_init_crate", box);
+                                ScriptEvents.Raise("run_init_crate", box);
 
-                                Function.Call<Entity>("GetMissileOwner", grenade).Call("SetPlayerData", "killstreaksState", "hasStreak", 2, false);
-                                Function.Call<Entity>("GetMissileOwner", grenade).Call("SetPlayerData", "killstreaksState", "icons", 2, GetKillstreakIndex("deployable_vest"));
+                                GetMissileOwner(grenade).SetPlayerData("killstreaksState", "hasStreak", 2, false);
+                                GetMissileOwner(grenade).SetPlayerData("killstreaksState", "icons", 2, GetKillstreakIndex("deployable_vest"));
 
-                                Function.Call<Entity>("GetMissileOwner", grenade).TakeWeapon(GetKillstreakWeapon("deployable_vest"));
+                                GetMissileOwner(grenade).TakeWeapon(GetKillstreakWeapon("deployable_vest"));
                             }
                         });
                     }
@@ -86,6 +98,29 @@ namespace InfectedServer.KILLSTREAKS
                 {
                     SendConsole("[FUCKED EXCEPTION] [Grenade] Info: " + ex.ToString());
                 }
+            });
+        }
+
+        /// <summary>
+        /// Runs the action once when the grenade sticks; the subscription is dropped afterwards
+        /// (or when the grenade dies) so it doesn't fire for a later entity reusing the entref.
+        /// </summary>
+        private static void OnStuck(Entity grenade, Action action)
+        {
+            IDisposable stuck = null;
+            IDisposable death = null;
+
+            stuck = grenade.OnNotify("missile_stuck", p =>
+            {
+                stuck.Dispose();
+                death.Dispose();
+                action();
+            });
+
+            death = grenade.OnNotify("death", p =>
+            {
+                stuck.Dispose();
+                death.Dispose();
             });
         }
     }

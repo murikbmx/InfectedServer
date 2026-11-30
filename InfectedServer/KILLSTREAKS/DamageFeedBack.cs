@@ -1,6 +1,8 @@
 ﻿using System;
 using InfinityScript;
 
+using static InfinityScript.GSCFunctions;
+
 namespace InfectedServer.KILLSTREAKS
 {
     public class DamageFeedBack : BaseScript
@@ -10,7 +12,7 @@ namespace InfectedServer.KILLSTREAKS
         /// </summary>
         public DamageFeedBack()
         {
-            OnNotify("damage_feedback", (attacker, type) => UpdateDamageFeedBack(attacker.As<Entity>(), type.As<string>()));
+            ScriptEvents.On("damage_feedback", a => UpdateDamageFeedBack((Entity)a[0], (string)a[1]));
             PlayerConnected += new Action<Entity>(player => OnPlayerConnected(player));
         }
 
@@ -29,9 +31,9 @@ namespace InfectedServer.KILLSTREAKS
         /// <param name="self">Игрок</param>
         private void CreateDamageHud(Entity self)
         {
-            self.SetField("hud_damagefeedback", new Parameter(HudElem.NewClientHudElem(self)));
-            self.GetField<HudElem>("hud_damagefeedback").HorzAlign = "center";
-            self.GetField<HudElem>("hud_damagefeedback").VertAlign = "middle";
+            self.SetField("hud_damagefeedback", new Parameter(NewClientHudElem(self)));
+            self.GetField<HudElem>("hud_damagefeedback").HorzAlign = HudElem.HorzAlignments.Center;
+            self.GetField<HudElem>("hud_damagefeedback").VertAlign = HudElem.VertAlignments.Middle;
             self.GetField<HudElem>("hud_damagefeedback").X = -12;
             self.GetField<HudElem>("hud_damagefeedback").Y = -12;
             self.GetField<HudElem>("hud_damagefeedback").Alpha = 0;
@@ -48,10 +50,10 @@ namespace InfectedServer.KILLSTREAKS
         {
             self.GetField<HudElem>("hud_damagefeedback").SetShader(typeHit, 24, 48);
 
-            self.Call("PlayLocalSound", "MP_hit_alert");
+            self.PlayLocalSound("MP_hit_alert");
 
             self.GetField<HudElem>("hud_damagefeedback").Alpha = 1;
-            self.GetField<HudElem>("hud_damagefeedback").Call("FadeOverTime", 1);
+            self.GetField<HudElem>("hud_damagefeedback").FadeOverTime(1);
             self.GetField<HudElem>("hud_damagefeedback").Alpha = 0;
         }
     }

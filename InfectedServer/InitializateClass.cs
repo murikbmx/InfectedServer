@@ -5,8 +5,7 @@ using System.Text;
 
 using InfinityScript;
 
-using static InfectedServer.MemoryClass;
-using static InfectedServer.LevelClass;
+using static InfinityScript.GSCFunctions;
 
 namespace InfectedServer
 {
@@ -14,13 +13,11 @@ namespace InfectedServer
     {
         public InitializateClass()
         {
-            Function.Call("PreCacheShader", "specialty_carepackage_crate");
-            Function.Call("PreCacheShader", "iw5_cardicon_medkit");
-            Function.Call("PreCacheShader", "iw5_cardicon_juggernaut_a");
+            PreCacheShader("specialty_carepackage_crate");
+            PreCacheShader("iw5_cardicon_medkit");
+            PreCacheShader("iw5_cardicon_juggernaut_a");
 
-            Function.Call("PreCacheItem", "at4_mp");
-
-            InitializateMapping();
+            PreCacheItem("at4_mp");
         }
     }
 }

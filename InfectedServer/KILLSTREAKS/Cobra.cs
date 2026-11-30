@@ -4,19 +4,28 @@ using System.Linq;
 using InfinityScript;
 using System.Text;
 
+using static InfinityScript.GSCFunctions;
 using static InfectedServer.LevelClass.INFO;
 
 namespace InfectedServer.KILLSTREAKS
 {
     public class Cobra : BaseScript
     {
+        private readonly Dictionary<Entity, IDisposable> DamageSubs = new Dictionary<Entity, IDisposable>();
+
         public Cobra()
         {
-            OnNotify("cobra", (owner, pos) => CallCobra(owner.As<Entity>(), pos.As<Vector3>()));
+            ScriptEvents.On("cobra", a => CallCobra((Entity)a[0], (Vector3)a[1]));
         }
         public void CallCobra(Entity self, Vector3 goalPos)
         {
-            float yaw = Function.Call<float>("RandomFloat", 360);
+            if (!CanSpawnAirVehicle())
+            {
+                AirSpaceTooCrowded(self);
+                return;
+            }
+
+            float yaw = RandomFloat(360);
             Vector3 startPos = GetPathStart(goalPos, yaw);
             Vector3 endPos = new Vector3(goalPos.X, goalPos.Y, AIR_HEIGHT);
 
@@ -38,7 +47,7 @@ namespace InfectedServer.KILLSTREAKS
                     if (!cobra.HasField("dropped"))
                     {
                         cobra.SetField("dropped", 1);
-                        Notify("run_crate", cobra.GetField<Entity>("owner"), endPos, new Vector3(), "com_deploy_ballistic_vest_friend_world", "helicopter", false);
+                        ScriptEvents.Raise("run_crate", cobra.GetField<Entity>("owner"), endPos, new Vector3(), "com_deploy_ballistic_vest_friend_world", "helicopter", false);
                     }
 
                     AfterDelay(1500, () => SetVehGoalPos(goal, cobra, GetPathEnd(endPos, yaw - 90)));
@@ -56,10 +65,11 @@ namespace InfectedServer.KILLSTREAKS
         }
         public Entity COBRA_SETUP(Entity self, Vector3 startPos, Vector3 forward)
         {
-            Entity cobra = Function.Call<Entity>("SpawnHelicopter", self, startPos, forward, "cobra_mp", "vehicle_mi24p_hind_mp");
-            cobra.Call("SetMaxPitchRoll", 45, 85);
-            cobra.Call("SetYawSpeed", 120, 80);
-            cobra.Call("SetSpeed", 130, 125);
+            Entity cobra = SpawnHelicopter(self, startPos, forward, "cobra_mp", "vehicle_mi24p_hind_mp");
+            cobra.ClearFields("owner", "dropped", "delete");
+            cobra.SetMaxPitchRoll(45, 85);
+            cobra.SetYawSpeed(120, 80);
+            cobra.SetSpeed(130, 125);
 
             VEHICLES.Add(cobra);
 
@@ -67,18 +77,19 @@ namespace InfectedServer.KILLSTREAKS
         }
         public void DamageHandler(Entity cobra)
         {
-            cobra.Call("setCanDamage", true);
+            cobra.SetCanDamage(true);
             cobra.Health = 1000; // keep it from dying anywhere in code
-            cobra.SetField("maxHealth", 1000); // this is the health we'll check
+            cobra.MaxHealth = 1000; // this is the health we'll check
 
-            cobra.OnNotify("damage", (ent, damage, attacker, direction_vec, point, sMeansOfDeath, modelName, tagName, partName, iDFlags, sWeapon) =>
+            DamageSubs[cobra] = cobra.OnNotify("damage", p =>
             {
                 if (cobra.HasField("delete"))
                     return;
 
-                string weapon = (string)sWeapon;
+                Entity attacker = p[1].As<Entity>();
+                string weapon = (string)p[9];
 
-                Notify("damage_feedback", attacker, "damage_feedback");
+                ScriptEvents.Raise("damage_feedback", attacker, "damage_feedback");
 
                 if (weapon.Contains("stinger"))
                     DestroyCobra(cobra, true);
@@ -89,27 +100,34 @@ namespace InfectedServer.KILLSTREAKS
             if (isExplosive)
             {
                 double rot = new Random().Next(0, 360);
-                Entity explosionEffect = Function.Call<Entity>("spawnFx", Function.Call<int>("loadfx", "explosions/tanker_explosion"), cobra.Origin, new Vector3(0, 0, 1), new Vector3((float)Math.Cos(rot), (float)Math.Sin(rot), 0));
-                Function.Call("triggerFx", explosionEffect);
-                Function.Call("playSoundAtPos", cobra.Origin, "exp_suitcase_bomb_main");
+                Entity explosionEffect = SpawnFX(LoadFX("explosions/tanker_explosion"), cobra.Origin, new Vector3(0, 0, 1), new Vector3((float)Math.Cos(rot), (float)Math.Sin(rot), 0));
+                TriggerFX(explosionEffect);
+                PlaySoundAtPos(cobra.Origin, "exp_suitcase_bomb_main");
             }
 
             if (!cobra.HasField("dropped"))
             {
                 cobra.SetField("dropped", 1);
-                Notify("run_crate", cobra.GetField<Entity>("owner"), cobra.Origin, new Vector3(), "com_deploy_ballistic_vest_friend_world", "helicopter", false);
+                ScriptEvents.Raise("run_crate", cobra.GetField<Entity>("owner"), cobra.Origin, new Vector3(), "com_deploy_ballistic_vest_friend_world", "helicopter", false);
             }
             VEHICLES.Remove(cobra);
             cobra.SetField("delete", 1);
-            cobra.Call("Delete");
+
+            if (DamageSubs.TryGetValue(cobra, out IDisposable sub))
+            {
+                sub.Dispose();
+                DamageSubs.Remove(cobra);
+            }
+
+            cobra.Delete();
         }
         public void SetVehGoalPos(Action action_goal, Entity cobra, Vector3 endPos, bool stopAtPos = true)
         {
             if (cobra.HasField("delete"))
                 return;
 
-            cobra.Call("SetVehGoalPos", endPos, stopAtPos);
-            cobra.OnInterval(500, heli =>
+            cobra.SetVehGoalPos(endPos, stopAtPos);
+            OnInterval(500, () =>
             {
                 if (cobra.HasField("delete"))
                     return false;
@@ -129,8 +147,8 @@ namespace InfectedServer.KILLSTREAKS
 
             Vector3 direction = new Vector3(0, yaw, 0);
 
-            Vector3 startPoint = coord + (Function.Call<Vector3>("AnglesToForward", direction) * (-1 * lbHalfDistance));
-            startPoint += new Vector3((Function.Call<float>("randomfloat", 2) - 1) * pathRandomness, (Function.Call<float>("randomfloat", 2) - 1) * pathRandomness, AIR_HEIGHT);
+            Vector3 startPoint = coord + (AnglesToForward(direction) * (-1 * lbHalfDistance));
+            startPoint += new Vector3((RandomFloat(2) - 1) * pathRandomness, (RandomFloat(2) - 1) * pathRandomness, AIR_HEIGHT);
 
             startPoint.Z = AIR_HEIGHT;
 
@@ -143,8 +161,8 @@ namespace InfectedServer.KILLSTREAKS
 
             Vector3 direction = new Vector3(0, yaw, 0);
 
-            Vector3 endPoint = coord + (Function.Call<Vector3>("AnglesToForward", direction) * (lbHalfDistance));
-            endPoint += new Vector3((Function.Call<float>("randomfloat", 2) - 1) * pathRandomness, (Function.Call<float>("randomfloat", 2) - 1) * pathRandomness, AIR_HEIGHT);
+            Vector3 endPoint = coord + (AnglesToForward(direction) * (lbHalfDistance));
+            endPoint += new Vector3((RandomFloat(2) - 1) * pathRandomness, (RandomFloat(2) - 1) * pathRandomness, AIR_HEIGHT);
 
             endPoint.Z = AIR_HEIGHT;
 

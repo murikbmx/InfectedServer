@@ -3,9 +3,10 @@ using System.Collections.Generic;
 using System.Linq;
 using InfinityScript;
 using System.Text;
+
+using static InfinityScript.GSCFunctions;
 using static InfectedServer.LevelClass.INFO;
 using static InfectedServer.SoundClass;
-using System.Timers;
 
 namespace InfectedServer
 {
@@ -13,13 +14,13 @@ namespace InfectedServer
     {
         public static HudElem CreateTemplateOverlay(this Entity self, String shader = "")
         {
-            HudElem overlay = HudElem.NewClientHudElem(self);
+            HudElem overlay = NewClientHudElem(self);
             overlay.X = 0;
             overlay.Y = 0;
-            overlay.AlignX = "Left";
-            overlay.AlignY = "Top";
-            overlay.HorzAlign = "Fullscreen";
-            overlay.VertAlign = "Fullscreen";
+            overlay.AlignX = HudElem.XAlignments.Left;
+            overlay.AlignY = HudElem.YAlignments.Top;
+            overlay.HorzAlign = HudElem.HorzAlignments.Fullscreen;
+            overlay.VertAlign = HudElem.VertAlignments.Fullscreen;
             overlay.SetShader(shader, 640, 480);
             overlay.Sort = -10;
             overlay.Alpha = 1;
@@ -27,9 +28,9 @@ namespace InfectedServer
         }
         public static void GlobalHeaderText()
         {
-            HudElem globalText = HudElem.CreateServerFontString("HudBig", 0.4f);
+            HudElem globalText = HudElem.CreateServerFontString(HudElem.Fonts.HudBig, 0.4f);
             globalText.SetPoint("top right", "top right", -3, 1);
-            globalText.SetText(Function.Call<string>("GetDvar", "sv_hostname"));
+            globalText.SetText(GetDvar("sv_hostname"));
             globalText.HideWhenInMenu = false;
             globalText.Archived = false;
         }
@@ -47,7 +48,7 @@ namespace InfectedServer
             StreakIcon.Archived = false;
             StreakIcon.Alpha = 0;
 
-            HudElem StreakName = HudElem.CreateFontString(self, "HudBig", 0.7f);
+            HudElem StreakName = HudElem.CreateFontString(self, HudElem.Fonts.HudBig, 0.7f);
             StreakName.SetPoint("center top", "center top", 0, 85);
             StreakName.HideWhenInMenu = false;
             StreakName.GlowAlpha = 1;
@@ -55,7 +56,7 @@ namespace InfectedServer
             StreakName.GlowColor = new Vector3(0, 1, 0);
             StreakName.Alpha = 0;
 
-            HudElem PointStreak = HudElem.CreateFontString(self, "HudSmall", 1.2f);
+            HudElem PointStreak = HudElem.CreateFontString(self, HudElem.Fonts.HudSmall, 1.2f);
             PointStreak.SetPoint("center top", "center top", 0, 105);
             PointStreak.HideWhenInMenu = false;
             PointStreak.GlowAlpha = 1;
@@ -82,7 +83,7 @@ namespace InfectedServer
             whiteProgres.Color = new Vector3(1, 1, 1);
             whiteProgres.Alpha = 0;
 
-            HudElem textCapturing = HudElem.CreateFontString(self, "HudSmall", 0.8f);
+            HudElem textCapturing = HudElem.CreateFontString(self, HudElem.Fonts.HudSmall, 0.8f);
             textCapturing.SetPoint("center", "center", 0, -12);
             textCapturing.SetText("Capturing...");
             textCapturing.Sort = -1;
@@ -105,7 +106,7 @@ namespace InfectedServer
                     bar.SetShader("white", 1, 6);
                     goto case false;
                 case false:
-                    bar.Call("ScaleOverTime", duration, 117, bar.Height);
+                    bar.ScaleOverTime(duration, 117, bar.Height);
                     break;
             }
         }
@@ -113,20 +114,20 @@ namespace InfectedServer
         {
             for (int i = 0; i < 18; i++)
             {
-                Entity.GetEntity(i).Call("SetCardDisplaySlot", owner, 5);
-                Entity.GetEntity(i).Call("ShowHudSplash", splash, 1);
+                Entity.GetEntity(i).SetCardDisplaySlot(owner, 5);
+                Entity.GetEntity(i).ShowHudSplash(splash, 1);
             }
             PlayLeaderDialogForPlayers(owner, GetKillstreakFriendlySound(killstreak), GetKillstreakEnemySound(killstreak));
         }
         public static HudElem HeadIcon(Vector3 pos, Entity self, string shader, byte width = 15, byte height = 15)
         {
-            HudElem _headicon = HudElem.NewClientHudElem(self);
+            HudElem _headicon = NewClientHudElem(self);
             _headicon.X = pos.X;
             _headicon.Y = pos.Y;
             _headicon.Z = pos.Z + 35;
             _headicon.Alpha = 1;
             _headicon.SetShader(shader, width, height);
-            _headicon.Call("SetWaypoint", true, true);
+            _headicon.SetWaypoint(true, true);
             return _headicon;
         }
 
@@ -134,15 +135,15 @@ namespace InfectedServer
 
         public static void CreateXpEventPopup(this Entity self)
         {
-            HudElem hud_xpEventPopup = HudElem.NewClientHudElem(self);
+            HudElem hud_xpEventPopup = NewClientHudElem(self);
             hud_xpEventPopup.Children = new List<HudElem>();
-            hud_xpEventPopup.HorzAlign = "Right";
-            hud_xpEventPopup.VertAlign = "Bottom";
-            hud_xpEventPopup.AlignX = "Right";
-            hud_xpEventPopup.AlignY ="Bottom";
+            hud_xpEventPopup.HorzAlign = HudElem.HorzAlignments.Right;
+            hud_xpEventPopup.VertAlign = HudElem.VertAlignments.Bottom;
+            hud_xpEventPopup.AlignX = HudElem.XAlignments.Right;
+            hud_xpEventPopup.AlignY = HudElem.YAlignments.Bottom;
             hud_xpEventPopup.X = -20;
             hud_xpEventPopup.Y = -15;
-            hud_xpEventPopup.Font = "HudBig";
+            hud_xpEventPopup.Font = HudElem.Fonts.HudBig;
             hud_xpEventPopup.FontScale = 0.55f;
             hud_xpEventPopup.Archived = false;
             hud_xpEventPopup.Color = new Vector3(0.5f, 0.5f, 0.5f);
